@@ -15,15 +15,18 @@ namespace CmccConnect
     {
         internal DateTimeOffset At;
         internal string State, Detail;
+        internal string Version;
         internal int Pid, Every, Hit, Total;
-        internal double? Latency, Jitter, Signal, Up, Down, Cpu, Memory;
+        internal double? Latency, Jitter, Signal, Up, Down, Cpu, Memory, ClockMs, HttpBytes, Threads;
         internal static Sample Read(Dictionary<string, object> row)
         {
             if (row.Text("Source") != "Production") return null;
             return new Sample {
                 At = row.Time("At"), State = row.Text("State"), Detail = row.Text("Detail"), Pid = row.Int("Pid"), Every = row.Int("Every"),
                 Hit = row.Int("Hit"), Total = row.Int("Total"), Latency = row.Number("Latency"), Jitter = row.Number("Jitter"),
-                Signal = row.Number("Signal"), Up = row.Number("Up"), Down = row.Number("Down"), Cpu = row.Number("Cpu"), Memory = row.Number("Memory")
+                Signal = row.Number("Signal"), Up = row.Number("Up"), Down = row.Number("Down"), Cpu = row.Number("Cpu"), Memory = row.Number("Memory"),
+                ClockMs=row.Number("ClockMs"), Version=row.Text("Version"), Threads=row.Number("Threads"),
+                HttpBytes=row.Items("Http").Select(Data.Object).Sum(p=>p.Number("Bytes"))
             };
         }
         internal string Category { get { return State == "NoIPv4" && Detail != "" ? Detail : State; } }
@@ -50,7 +53,10 @@ namespace CmccConnect
         internal DateTimeOffset Begin, End;
         internal string Kind, Note;
         internal bool InternetEpisode, Verified, Attempted;
+        internal bool ActionCompleted;
+        internal readonly List<Evidence> Transitions=new List<Evidence>();
         internal double Seconds;
+        internal string Group { get { return Transitions.Select(item=>item.State).Distinct().Skip(1).Any()?"Mixed":Kind; } }
         public string Display { get { return Strings.At(Begin) + "    " + Strings.State(Kind) + (Verified ? "  ·  已复测恢复" : ""); } }
     }
 
@@ -67,6 +73,10 @@ namespace CmccConnect
             {"LocalUnavailable","本机代理端口未监听"},{"ExternalOrUnknown","系统代理启用，端点可用性未知"},
             {"WorkerExited","监测进程退出"},{"HeartbeatLate","后台心跳超时"},{"StoppedUnresponsiveWorker","Watchdog 回收无响应后台"},
             {"WorkerPlannedExit","计划内结束监测进程"},
+            {"Mixed","异常状态发生变化"},{"MonitoringStopped","监测停止"},{"PortalExhausted","静默认证次数已达上限"},
+            {"PortalVerified","认证后独立公网复测通过"},{"PowerRequest","无人值守电源请求"},{"Active","系统保持唤醒请求已生效"},
+            {"Reacquiring","唤醒后重新申请"},{"PowerOff","未请求防空闲睡眠"},
+            {"Launching","正在启动后台"},{"Backoff","启动退避中"},{"Failed","请求失败"},{"Grace","启动或唤醒宽限"},
             {"WorkerAfterBoot","Windows 重启后恢复后台"},{"WindowsBoot","Windows 启动"},
             {"NcsiPortal","Windows 检测到认证门户"},{"NcsiInternet","Windows 互联网探测通过"},
             {"WorkerLaunch","后台启动"},{"MonitorFailed","监测进程报错"},{"NetworkEvent","Windows 网络事件"},{"ResumeObserved","系统恢复"},
@@ -201,6 +211,7 @@ namespace CmccConnect
         }
         internal static Evidence Decode(Dictionary<string, object> row)
         {
+            if(row.Text("Dataset")=="Fixture"||row.Text("Dataset")=="Observe")return null;
             var at = row.Time("Time");
             string evt = row.Text("Event");
             if (at == DateTimeOffset.MinValue || evt == "") return null;
@@ -221,6 +232,9 @@ namespace CmccConnect
                     if (data.Text("Result") != "") note += "  ·  " + Strings.State(data.Text("Result"));
                     if (data.Get("Ms") != null) note += "  ·  " + data.Int("Ms") + " ms";
                     if (data.Text("Action") == "Dhcp" && data.Int("ExitCode") != 0) state = "DhcpFailure";
+                    if(evt=="ReconnectResult" && ((data.Get("ExitCode")!=null && data.Int("ExitCode")==0) ||
+                        data.Text("Result")=="PortalResponse"))state="ActionCompleted";
+                    if(data.Get("Attempt")!=null)note += " · 第 "+data.Int("Attempt")+" 次";
                     break;
                 case "NetworkEvent":
                     var recorded = data.Time("ObservedAt");
@@ -243,6 +257,8 @@ namespace CmccConnect
                     break;
                 case "RayLinkStart": note = "Windows 服务启动请求退出码 " + data.Int("ExitCode"); break;
                 case "ConfigLoaded": note = data.Text("State") == "Recovered" ? "已从最近有效配置恢复" : data.Text("State") == "InvalidSafeDefaults" ? "配置损坏，使用保守值" : "正常检测间隔 " + data.Int("NormalSec") + " 秒"; break;
+                case "PortalVerified": note="自动请求 "+data.Int("Attempts")+" 次，后续外网探测确认恢复"; break;
+                case "PowerRequest": note=Strings.State(data.Text("State")); break;
             }
             string component = row.Text("Component");
             return new Evidence { At = at, Event = evt, State = state, Pid = row.Int("Pid"), Source = component == "watchdog" ? "Watchdog" : component == "manual" ? "手动连接" : "校园网后台", Note = note.Trim() };
@@ -372,6 +388,8 @@ namespace CmccConnect
                 DateTimeOffset begin = row.At < From ? From : row.At;
                 double gap = (end - row.At).TotalSeconds;
                 bool recent = row.Every >= 5 && gap <= row.Every + 14 && (next == null || next.Pid == row.Pid) &&
+                    (next==null || !row.ClockMs.HasValue || !next.ClockMs.HasValue ||
+                        Math.Abs(gap-(next.ClockMs.Value-row.ClockMs.Value)/1000d)<=4) &&
                     !breaks.Any(at => at > row.At && at <= end);
                 double seconds = recent ? Math.Max(0, (end - begin).TotalSeconds) : 0;
                 if (row.Internet == 0 && row.At >= From && (fault == null || lastEnd < row.At))
@@ -383,6 +401,8 @@ namespace CmccConnect
                 }
                 if (row.Internet == 0 && fault != null)
                 {
+                    if(fault.Transitions.Count==0 || fault.Transitions.Last().State!=row.Category)
+                        fault.Transitions.Add(new Evidence {At=row.At,Event=row.Category,State=row.Category,Source="生产采样",Note="该次中断内的状态"});
                     fault.End = recent ? end : row.At;
                     fault.Seconds += seconds;
                     fault.Verified = recent && next != null && next.Internet == 1;
@@ -399,7 +419,10 @@ namespace CmccConnect
             }
             Continuous = lastEnd == Until ? runningOnline : 0;
             foreach (var item in Faults)
+            {
                 item.Attempted = events.Any(e => e.Event == "ReconnectAttempt" && e.At >= item.Begin && e.At <= item.End);
+                item.ActionCompleted=events.Any(e=>e.Event=="ReconnectResult" && e.State=="ActionCompleted" && e.At>=item.Begin && e.At<=item.End);
+            }
             foreach(var portal in events.Where(e => e.At >= From && e.Event=="NcsiPortal"))
             {
                 if (rows.Any(s => s.State == "Portal" && Math.Abs((s.At-portal.At).TotalSeconds)<90)) continue;
@@ -424,12 +447,13 @@ namespace CmccConnect
         internal IEnumerable<Evidence> Timeline(Fault fault)
         {
             var end = fault.End > fault.Begin ? fault.End.AddMinutes(2) : fault.Begin.AddMinutes(2);
-            return Events.Where(e => e.At >= fault.Begin.AddMinutes(-2) && e.At <= end);
+            return Events.Where(e => e.At >= fault.Begin.AddMinutes(-2) && e.At <= end).Concat(fault.Transitions);
         }
         internal void Export(string path)
         {
-            var rows = Faults.Select(f => new { At = f.Begin.ToString("o"), End = f.End.ToString("o"), Kind = Strings.State(f.Kind),
-                Seconds = Math.Round(f.Seconds, 1), Verified = f.Verified, Basis = f.Note }).ToArray();
+            var rows = Faults.Select(f => new { At = f.Begin.ToString("o"), End = f.End.ToString("o"), Kind = Strings.State(f.Group),
+                Seconds = Math.Round(f.Seconds, 1), f.Attempted, f.ActionCompleted, Verified = f.Verified, Basis = f.Note,
+                Transitions=f.Transitions.Select(t=>new {At=t.At.ToString("o"),State=Strings.State(t.State)}).ToArray() }).ToArray();
             var events = Events.Where(e => e.At >= From).Select(e => new { At=e.At.ToString("o"), Type=Strings.State(e.Event), e.Source, e.Note }).ToArray();
             string output;
             switch (Path.GetExtension(path).ToLowerInvariant())
@@ -441,14 +465,22 @@ namespace CmccConnect
                     break;
                 case ".csv":
                     var csv=new StringBuilder("类别,时间,结束时间,事件,来源,持续秒数,复测恢复,依据\r\n");
-                    foreach (var f in rows) csv.AppendLine(string.Join(",", new[] { "故障", f.At, f.End, f.Kind, "", Value(f.Seconds), f.Verified.ToString(), f.Basis }.Select(Quote)));
+                    foreach (var f in rows)
+                    {
+                        csv.AppendLine(string.Join(",", new[] { "故障", f.At, f.End, f.Kind, "", Value(f.Seconds), f.Verified.ToString(), f.Basis }.Select(Quote)));
+                        foreach(var state in f.Transitions) csv.AppendLine(string.Join(",",new[]{"状态",state.At,"",state.State,"生产采样","","",""}.Select(Quote)));
+                    }
                     foreach (var e in events) csv.AppendLine(string.Join(",", new[] { "记录", e.At, "", e.Type, e.Source, "", "", e.Note }.Select(Quote)));
                     output=csv.ToString(); break;
                 default:
                     var md=new StringBuilder("# CMCC Connect 生产诊断\n\n" + From.ToString("o") + " 至 " + Until.ToString("o") + 
                         "\n\n覆盖率 " + Coverage.ToString("P1") + " · 在线 " + Strings.Duration(Online) + " · 离线 " + Strings.Duration(Offline) +
                         " · 未监测 " + Strings.Duration(Unknown) + "\n\n## 故障\n\n");
-                    foreach(var f in rows) md.AppendLine("- " + f.At + "  " + f.Kind + "  " + f.Basis + (f.Verified ? "。已复测恢复。" : ""));
+                    foreach(var f in rows)
+                    {
+                        md.AppendLine("- " + f.At + "  " + f.Kind + "  " + f.Basis + (f.Verified ? "。已复测恢复。" : ""));
+                        foreach(var state in f.Transitions)md.AppendLine("  - "+state.At+"  "+state.State);
+                    }
                     md.AppendLine("\n## 事件\n");
                     foreach(var e in events) md.AppendLine("- " + e.At + "  " + e.Type + "  " + e.Source + "  " + e.Note);
                     output=md.ToString(); break;

@@ -28,7 +28,23 @@ $marker=Join-Path $root 'service.enabled'
 [IO.File]::WriteAllText($marker,'Enabled')
 $now=[datetime]::UtcNow
 $original.PauseUntilUtc=$now.AddMinutes(10).ToString('o')
-$cases.PauseDisablesActionsOnly=(-not (Test-CmccAutoRecover $original $marker $now)) -and (Test-CmccAutoRecover $original $marker $now.AddMinutes(11))
+$cases.PauseDisablesActionsOnly=(-not (Test-CmccAutoRecover $original $now)) -and (Test-CmccAutoRecover $original $now.AddMinutes(11))
+$legacy=[ordered]@{Version=1}
+foreach($field in $script:cmccSchema.Fields){if($field.Key -notin @('Revision','Monitoring','Unattended')){$legacy[$field.Key]=$field.Default}}
+[IO.File]::Delete($marker)
+$migrated=Convert-CmccConfigV1 ([pscustomobject]$legacy) $root
+$cases.OldMarkerOffPreserved=($migrated.Version -eq 2 -and (Get-CmccOperatingMode $migrated) -eq 'MonitorOnly')
+$migrated.PauseUntilUtc=$now.AddMinutes(10).ToString('o')
+$cases.PauseNeverReenablesPermanentOff=(Get-CmccOperatingMode $migrated $now.AddMinutes(30)) -eq 'MonitorOnly'
+$migrated.Monitoring=$false
+$cases.StopOverridesRecovery=(Get-CmccOperatingMode $migrated) -eq 'Stopped'
+$policyPath=Join-Path $root 'portal-unit.json'
+$portal=Get-CmccPortalLedger $policyPath
+$cases.PortalAttemptPersists=(Start-CmccPortalAttempt $policyPath $portal $now) -and
+    -not (Test-CmccPortalDue (Get-CmccPortalLedger $policyPath) $now.AddSeconds(5))
+$portal.Mode='Interactive'
+Write-CmccRuntime $policyPath $portal
+$cases.InteractiveSurvivesReload=-not (Test-CmccPortalDue (Get-CmccPortalLedger $policyPath) $now.AddHours(6))
 
 $main=Join-Path $root 'CMCC-Daemon.ps1'
 $new=Join-Path $root 'Open-CmccPortal.ps1'

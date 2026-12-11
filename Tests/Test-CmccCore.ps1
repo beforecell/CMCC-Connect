@@ -94,6 +94,13 @@ Test-CmccCase 'DNS failures with and without a directly discoverable portal' {
     Assert-Cmcc ((Get-CmccInternet $script:testSource).State -eq 'Portal') 'DNS-independent portal detection failed'
     'Both classifications verified'
 }
+Test-CmccCase 'A third-node portal prevents verification even when two signatures pass' {
+    $script:replies = @{ $msKey=(New-Reply 200 'Microsoft Connect Test');$hwKey=(New-Reply 204);$ggKey=(New-Reply 302 -Location $script:samplePortal) }
+    $normal=Get-CmccInternet $script:testSource
+    $confirmation=Get-CmccInternet $script:testSource -VerifyAll
+    Assert-Cmcc ($normal.State -eq 'Online' -and $confirmation.State -eq 'Portal' -and $confirmation.Probes.Count -eq 3) 'Portal was ignored during recovery verification'
+    'Verification stage checked all three nodes and honoured captive portal evidence'
+}
 Test-CmccCase 'Captive portal, legitimate silent attempt and fresh connectivity proof' {
     $script:replies = @{ $msKey = (New-Reply 302 -Location $script:samplePortal); $hwKey = (New-Reply 204); $ggKey = (New-Reply 204) }
     $script:calls.Clear()

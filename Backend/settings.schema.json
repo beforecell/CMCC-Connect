@@ -1,7 +1,9 @@
 {
-  "Version": 1,
-  "CampusInterface": "00000000-0000-0000-0000-000000000000",
+  "Version": 2,
   "Fields": [
+    {"Key":"Revision","Default":"","Group":"Internal"},
+    {"Key":"Monitoring","Default":true,"Label":"持续采集网络状态","Group":"探测与恢复"},
+    {"Key":"Unattended","Default":false,"Label":"无人值守时阻止空闲睡眠（显示器可关闭）","Group":"后台与远控"},
     {"Key":"NormalSec","Default":30,"Min":15,"Max":300,"Step":1,"Label":"正常探测间隔","Unit":"秒","Group":"探测与恢复"},
     {"Key":"FaultSec","Default":5,"Min":5,"Max":60,"Step":1,"Label":"异常探测间隔","Unit":"秒","Group":"探测与恢复"},
     {"Key":"TimeoutSec","Default":3,"Min":2,"Max":6,"Step":1,"Label":"单节点超时","Unit":"秒","Group":"探测与恢复"},

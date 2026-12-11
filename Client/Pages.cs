@@ -252,6 +252,9 @@ namespace CmccConnect
             TitleLine("远控可靠性","本机服务、日志状态和云端连入能力独立显示。");
             page.Children.Add(Columns(Tile("service","RayLink 服务"),Tile("remoteStartup","服务启动类型"),Tile("cloud","云端可达性","需由远端实际连入验证")));
             page.Children.Add(Box(FieldList("remoteProcesses","RayLink 相关进程","remoteLast","最近服务异常","remotePolicy","自动修复","remotePid","服务 PID")));
+            Section("无人值守状态");
+            page.Children.Add(Columns(Box(FieldList("uptime","系统运行时长","boot","最近启动","sleep","最近睡眠","wake","最近唤醒","unobserved","近 24 小时未监测")),
+                Box(FieldList("sleepPolicy","空闲睡眠 AC／DC","hibernatePolicy","空闲休眠 AC／DC","powerRequest","防空闲睡眠请求","remoteRisk","当前远控风险"))));
             Section("近期 RayLink 与公网时间对照");
             remoteTable=new StackPanel();page.Children.Add(Box(remoteTable,16)); remoteSignature="";
             Section("Windows 用户会话");
@@ -263,6 +266,7 @@ namespace CmccConnect
             TitleLine("设置","保存后后台自动重读配置。启动项由当前 Windows 用户管理。");
             page.Children.Add(Actions(Button("保存设置",SaveSettings,true),Button("恢复默认",()=>ShowEditorValues(local.Defaults())),
                 Button("导入配置",ImportSettings),Button("导出配置",ExportSettings)));
+            page.Children.Add(Box(FieldList("configReceipt","后台应用状态"),12));
             foreach(var group in local.Schema.Where(field=>field.Group!="Internal").GroupBy(field=>field.Group))
             {
                 Section(group.Key); var panel=new StackPanel();
@@ -281,6 +285,7 @@ namespace CmccConnect
             }
             page.Children.Add(Box(Label("RayLink 自动修复默认关闭。打开后，只有在公网最近已通过探测、服务连续检查为停止时，才发出一次启动请求。权限不足会记录退出码。",12,Muted)));
             ShowEditorValues(config);
+            editorRevision=config.Text("Revision");
         }
         private void ShowEditorValues(Dictionary<string,object> values)
         {
@@ -318,9 +323,10 @@ namespace CmccConnect
         {
             try
             {
-                var next=EditorValues(); await Task.Run(()=>local.SaveConfig(next,true)); config=next;
+                var next=EditorValues(); config=await Task.Run(()=>local.SaveConfig(next,true,editorRevision));
+                editorRevision=config.Text("Revision");
                 bool previous=dark; SetTheme(); if(previous!=dark)Build();
-                Say("已保存。后台将在下一轮安全加载。"); await Refresh(true);
+                Say("已保存。应用状态由后台心跳确认。"); await Refresh(true);
             }
             catch (InvalidDataException ex) { Say(ex.Message); }
             catch (Exception ex) { Say("设置无法保存（"+ex.GetType().Name+"），请检查计划任务权限。"); }
@@ -347,24 +353,30 @@ namespace CmccConnect
         }
         private void Paint()
         {
-            var sample=status.Map("Sample");var wifi=status.Map("Wifi");var ray=status.Map("Ray");
+            var now=DateTimeOffset.Now;
+            bool fresh=Local.SampleFresh(status,heartbeat,backendAlive,now);
+            var sample=fresh?status.Map("Sample"):Data.Object(null);var wifi=fresh?status.Map("Wifi"):Data.Object(null);
+            bool sameWorker=status.Map("Sample").Int("Pid")==heartbeat.Int("Pid") && backendAlive;
+            var cutoff=heartbeat.Time("InvalidatedAtUtc");
+            var ray=sameWorker && heartbeat.Flag("Monitoring") && status.Time("RayAtUtc")>=cutoff &&
+                Local.Fresh(status.Time("RayAtUtc"),now,120)?status.Map("Ray"):Data.Object(null);
             string state=sample.Text("State"),auth=status.Text("Auth"),ssid=wifi.Text("Ssid");
-            bool fresh=backendAlive && (DateTimeOffset.Now-sample.Time("At")).TotalSeconds<Math.Max(45,config.Int("NormalSec")+20);
-            if(!fresh) state="";
-            sidebarState.Text=backendAlive?(Paused?"自动恢复已暂停":"后台监测运行中"):"后台心跳未知";
-            if(overviewHealth!=null)overviewHealth.Text=!backendAlive?"后台待确认":Paused?"自动恢复已暂停":"自动恢复启用";
+            sidebarState.Text=ModeTitle;
+            if(overviewHealth!=null)overviewHealth.Text=ModeTitle;
             Field("network", (ssid==""?"Wi-Fi":ssid)+"  ·  "+Strings.State(fresh?sample.Text("Link"):""));
             Field("internet",Strings.State(state),state=="Online"?Good:state=="Portal"||state=="Partial"?Warn:state==""?Muted:Bad);
             Field("auth","校园网认证  ·  "+Strings.State(fresh?auth:""));
-            Field("updated","采样 "+Strings.At(sample.Time("At"))+"  ·  "+(fresh?"Windows 用户会话":"等待有效采样"));
+            Field("updated","最近采样 "+Strings.At(status.Map("Sample").Time("At"))+"  ·  "+(fresh?"有效":"等待有效采样"));
             Field("signal",Strings.Number(fresh?sample.Number("Signal"):null,"%","0"));
             Field("latency",Strings.Number(fresh?sample.Number("Latency"):null," ms"));
             Field("jitter",Strings.Number(fresh?sample.Number("Jitter"):null," ms"));
             Field("down",Strings.Traffic(fresh?(liveDown??sample.Number("Down")):null,true)); Field("up",Strings.Traffic(fresh?(liveUp??sample.Number("Up")):null,true));
             Field("heartbeat",Strings.At(heartbeat.Time("AtUtc"))+(backendAlive?"  ·  正常":"  ·  待确认"));
-            Field("task",taskState+"  ·  上次检查 "+Strings.At(watchdog.Time("AtUtc"),"HH:mm:ss"));
+            Field("task",taskState+"  ·  任务 "+Strings.At(taskObservation.Last,"HH:mm:ss")+"  ·  心跳 "+Strings.At(watchdog.Time("AtUtc"),"HH:mm:ss"));
+            Field("configReceipt",SettingsApplied?"已应用 "+Strings.At(heartbeat.Time("ConfigAppliedAtUtc")):ModeTitle);
             Field("service",Strings.State(ray.Text("State")),ray.Text("State")=="Running"?Good:Warn);
-            Field("cloud","未知"); Field("proxy",Strings.State(status.Text("Proxy")));
+            Field("cloud","未知"); Field("proxy",Strings.State(sameWorker && heartbeat.Flag("Monitoring") && status.Time("ProxyAtUtc")>=cutoff &&
+                Local.Fresh(status.Time("ProxyAtUtc"),now,70)?status.Text("Proxy"):""));
             Field("wifi",ssid); Field("adapter",wifi.Text("Model")); Field("iface",wifi.Text("Name"));
             Field("band",(wifi.Text("Band")==""?"未知":wifi.Text("Band"))+" / "+(wifi.Text("Channel")==""?"未知":wifi.Text("Channel")));
             Field("negotiated",Strings.Number(wifi.Number("NegotiatedDown")," Mbps")+" / "+Strings.Number(wifi.Number("NegotiatedUp")," Mbps"));
@@ -385,10 +397,22 @@ namespace CmccConnect
             Field("remotePid",ray.Text("ServicePid"));
             Field("remotePolicy",rayStartAccess==5?"当前账户无启动权限"+(config.Flag("RayRecover")?" · 已配置":" · 关闭"):
                 config.Flag("RayRecover")?"已启用，仅启动已停止的服务":"关闭");
+            if(power!=null && Local.Fresh(power.Checked,now,120))
+            {
+                Field("uptime",Strings.Duration(power.Uptime));
+                Field("boot",Strings.At(power.Boot)); Field("sleep",Strings.At(power.Sleep)); Field("wake",Strings.At(power.Wake));
+                Field("sleepPolicy",PowerObservation.Timeout(power.AcSleep)+" / "+PowerObservation.Timeout(power.DcSleep));
+                Field("hibernatePolicy",PowerObservation.Timeout(power.AcHibernate)+" / "+PowerObservation.Timeout(power.DcHibernate));
+            }
+            string powerState=heartbeat.Text("PowerRequest");
+            Field("powerRequest",backendAlive?Strings.State(powerState=="Off"?"PowerOff":powerState):"未知");
+            Field("remoteRisk",ray.Text("State")=="Running" && state=="Online" ? "本机服务和公网正常，云端仍需实际验证" :
+                state=="Portal"?"校园网当前要求验证":"公网或本机服务状态未确认");
             if(recent!=null)
             {
                 var today=recent.Faults.Where(f=>f.InternetEpisode&&f.Begin.LocalDateTime.Date==DateTime.Today).ToArray();
                 Field("continuous",state=="Online" && recent.Continuous>0?Strings.Duration(recent.Continuous):"—");
+                Field("unobserved",Strings.Duration(recent.Unknown));
                 Field("rate24",recent.Availability.HasValue?recent.Availability.Value.ToString("P1"):"暂无");
                 Field("overviewCoverage",recent.Availability.HasValue?"监测覆盖率 "+recent.Coverage.ToString("P1"):"仅计入已判定时段");
                 Field("faultToday",today.Length+" 次");Field("recoverToday",today.Count(f=>f.Attempted&&f.Verified)+" 次");
@@ -407,7 +431,7 @@ namespace CmccConnect
             Field("historyRate",r.Availability.HasValue?r.Availability.Value.ToString("P1"):"暂无");
             Field("coverage",r.Coverage.ToString("P1"));Field("downtime",Strings.Duration(r.Offline));Field("longest",Strings.Duration(r.Longest));
             Field("count",issues.Length+" 次");Field("authCount",r.PortalCount+" 次");
-            var kinds=issues.GroupBy(f=>f.Kind).OrderByDescending(g=>g.Count());
+            var kinds=issues.GroupBy(f=>f.Group).OrderByDescending(g=>g.Count());
             Field("causes",issues.Length==0?"暂无":string.Join("、",kinds.Select(g=>Strings.State(g.Key)+" "+(g.Count()/(double)issues.Length).ToString("P0"))));
             Field("attemptRate",attempted.Length==0?"暂无":(successes.Length/(double)attempted.Length).ToString("P1")+" ("+successes.Length+"/"+attempted.Length+")");
             Field("averageRecover",successes.Length==0?"暂无":Strings.Duration(successes.Average(f=>f.Seconds)));
@@ -444,10 +468,11 @@ namespace CmccConnect
         {
             faultDetail.Children.Clear();var fault=faultList.SelectedItem as Fault;
             if(fault==null){faultDetail.Children.Add(Label("选择一条故障查看时间线。",13,Muted));return;}
-            faultDetail.Children.Add(Label(Strings.State(fault.Kind),17,TextBrush,true));
+            faultDetail.Children.Add(Label(Strings.State(fault.Group),17,TextBrush,true));
             faultDetail.Children.Add(Label(Strings.At(fault.Begin)+"  ·  "+fault.Note,12,Muted));
             if(fault.InternetEpisode)faultDetail.Children.Add(Label("已观测 "+Strings.Duration(fault.Seconds)+"  ·  "+
                 (fault.Verified?"独立外网探测确认恢复":"恢复或后续状态未确认")+"  ·  "+(fault.Attempted?"有恢复尝试":"无恢复尝试记录"),12,Accent));
+            if(fault.Attempted)faultDetail.Children.Add(Label(fault.ActionCompleted?"有操作返回成功记录，恢复因果仍待证实":"没有操作返回成功记录",12,Muted));
             if(fault.Kind=="NcsiPortal" && fault.Verified)
                 faultDetail.Children.Add(Label("Windows 两次状态切换相隔 "+Strings.Duration(fault.Seconds),12,Accent));
             foreach(var e in report.Timeline(fault).OrderBy(x=>x.At).Take(220))faultDetail.Children.Add(EventRow(e));

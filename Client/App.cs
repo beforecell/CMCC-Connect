@@ -22,8 +22,8 @@ using Draw = System.Drawing;
 
 [assembly: AssemblyTitle("CMCC Connect")]
 [assembly: AssemblyProduct("CMCC Connect")]
-[assembly: AssemblyVersion("1.0.0.0")]
-[assembly: AssemblyFileVersion("1.0.0.0")]
+[assembly: AssemblyVersion("1.0.1.0")]
+[assembly: AssemblyFileVersion("1.0.1.0")]
 
 namespace CmccConnect
 {
@@ -36,12 +36,21 @@ namespace CmccConnect
             string root = Option(args, "--root") ?? log;
             string capture = Option(args, "--capture");
             string verify = Option(args, "--verify");
+            string stability=Option(args,"--stability");
             bool fixture = Option(args, "--root") != null;
             string sid = System.Security.Principal.WindowsIdentity.GetCurrent().User.Value;
             try
             {
                 var local = new Local(root, fixture);
                 if (verify != null) return Verification.Run(local, verify);
+                if(stability!=null)
+                {
+                    int hours;
+                    string output=Option(args,"--result");
+                    if(fixture || output==null || !int.TryParse(stability,out hours) || (hours!=24 && hours!=72))return 2;
+                    Verification.Stability(local,hours,output);
+                    return 0;
+                }
                 using (var mutex = new Mutex(false, @"Local\CMCCConnectDesktop-" + sid))
                 using (var show = new EventWaitHandle(false, EventResetMode.AutoReset, @"Local\CMCCConnectDesktopShow-" + sid))
                 {
@@ -80,7 +89,7 @@ namespace CmccConnect
             }
             catch (Exception ex)
             {
-                if (capture == null && verify == null)
+                if (capture == null && verify == null && stability==null)
                     MessageBox.Show("CMCC Connect 无法启动（" + ex.GetType().Name + "）。后台保活仍由 Windows 任务管理。", "CMCC Connect",
                         MessageBoxButton.OK, MessageBoxImage.Error);
                 return 1;
@@ -115,6 +124,9 @@ namespace CmccConnect
         private readonly Dictionary<string, Draw.Icon> icons = new Dictionary<string, Draw.Icon>();
         private TextBlock overviewHealth;
         private string taskState = "未知", nav = "总览", observedKey = "", faultSignature = "", remoteSignature = "";
+        private string editorRevision="";
+        private TaskObservation taskObservation=new TaskObservation();
+        private PowerObservation power;
         private int rayStartAccess = -1;
         private bool dark, closing, refreshing, darkForced, updatingList, checkPending;
         private DateTimeOffset reportRefresh, taskRefresh, outageSince, lastNotify, lastCheck, lastPortal;
@@ -287,7 +299,23 @@ namespace CmccConnect
             foreach (var icon in icons.Values) icon.Dispose();
             icons.Clear();
         }
-        private bool Paused { get { return !config.Flag("AutoRecover") || config.Time("PauseUntilUtc") > DateTimeOffset.Now || !File.Exists(Path.Combine(local.Root,"service.enabled")); } }
+        private bool SettingsApplied { get { return backendAlive && heartbeat.Text("ConfigRevision")==config.Text("Revision"); } }
+        private string ModeTitle
+        {
+            get
+            {
+                if (!backendAlive) return "后台心跳未知";
+                if (!SettingsApplied) return "配置等待后台确认";
+                switch(heartbeat.Text("Mode"))
+                {
+                    case "Automatic": return "自动恢复启用";
+                    case "Paused": return "自动恢复暂停至 "+Strings.At(config.Time("PauseUntilUtc"),"HH:mm");
+                    case "MonitorOnly": return "仅监测 · 自动恢复关闭";
+                    case "Stopped": return "网络监测已停止";
+                    default: return "等待后台状态";
+                }
+            }
+        }
         private void Notify(string key, bool important, string message)
         {
             if (tray == null || config.Int("Notify") == 0 || (!important && config.Int("Notify") < 2) ||
@@ -299,11 +327,11 @@ namespace CmccConnect
         private void UpdateTray()
         {
             if (tray == null) return;
-            var network = status.Map("Sample").Text("State");
-            string key = !backendAlive ? "Backend" : Paused ? "Paused" : status.Text("Auth") == "InteractiveRequired" || network == "Portal" ? "Auth" :
+            var network = Local.SampleFresh(status,heartbeat,backendAlive,DateTimeOffset.Now)?status.Map("Sample").Text("State"):"";
+            string key = !backendAlive ? "Backend" : SettingsApplied && heartbeat.Text("Mode")!="Automatic" ? "Paused" : status.Text("Auth") == "InteractiveRequired" || network == "Portal" ? "Auth" :
                 status.Text("Stage") == "Recovering" || status.Text("Stage") == "Verifying" ? "Recovering" : network == "Online" ? "Online" : "Fault";
             tray.Icon = icons[key];
-            tray.Text = "CMCC Connect  ·  " + (key == "Backend" ? "后台状态异常" : key == "Paused" ? "自动恢复已暂停" : key == "Recovering" ? "正在恢复" : Strings.State(network));
+            tray.Text = "CMCC Connect  ·  " + (key == "Backend" || key == "Paused" ? ModeTitle : key == "Recovering" ? "正在恢复" : Strings.State(network));
             tray.Visible = config.Flag("Tray");
             var now = DateTimeOffset.Now;
             if (network == "Online" && observedKey != "" && observedKey != "Online" && outageSince != DateTimeOffset.MinValue)
@@ -334,15 +362,17 @@ namespace CmccConnect
                     status=Data.Read(Path.Combine(local.Runtime,"current.json"));
                     heartbeat=Data.Read(Path.Combine(local.Runtime,"heartbeat.json"));
                     watchdog=Data.Read(Path.Combine(local.Runtime,"watchdog-status.json"));
-                    backendAlive = Local.ProcessAlive(heartbeat) && Math.Abs((now - heartbeat.Time("AtUtc")).TotalSeconds) <= config.Int("HeartbeatSec");
+                    config=local.ReadConfig();
+                    backendAlive = Local.ProcessAlive(heartbeat) && Local.Fresh(heartbeat.Time("AtUtc"),now,config.Int("HeartbeatSec"));
                     if (visible && (section == "总览" || section == "网络质量")) ReadLiveRates(now);
                     if (loadTask)
                     {
-                        if (section != "设置") config=local.ReadConfig();
-                        taskState = local.Fixture ? "隔离实例" : Local.TaskStatus();
+                        taskObservation=local.Fixture?new TaskObservation():Local.ReadTask();
                         rayStartAccess = local.Fixture ? -1 : Local.RayStartAccess();
+                        if(visible)power=PowerObservation.Read();
                         taskRefresh=now;
                     }
+                    taskState=local.Fixture?"隔离实例":taskObservation.Describe(watchdog,now,config.Int("WatchdogSec"));
                     if (loadReport)
                     {
                         lock (historyLock)
@@ -367,7 +397,7 @@ namespace CmccConnect
         {
             liveDown=null; liveUp=null;
             string name=status.Map("Wifi").Text("Name");
-            if (name=="" || status.Map("Sample").Text("Link")!="Associated" || !backendAlive) { rateAt=DateTimeOffset.MinValue; return; }
+            if (name=="" || status.Map("Sample").Text("Link")!="Associated" || !Local.SampleFresh(status,heartbeat,backendAlive,now)) { rateAt=DateTimeOffset.MinValue; return; }
             try
             {
                 var card=NetworkInterface.GetAllNetworkInterfaces().FirstOrDefault(n=>n.Name==name && n.NetworkInterfaceType==NetworkInterfaceType.Wireless80211);
@@ -392,6 +422,7 @@ namespace CmccConnect
             if (DateTimeOffset.Now - lastCheck < TimeSpan.FromSeconds(5) || checkPending) { if (IsVisible) Say("检测请求已发送，请等待本轮结果。"); return; }
             try
             {
+                if(backendAlive && heartbeat.Text("Mode")=="Stopped"){Say("监测已停止，请先在设置中开启。");return;}
                 local.RequestCheck(!backendAlive);
                 lastCheck = DateTimeOffset.Now; checkPending = true;
                 if (IsVisible) Say("已请求后台立即检测。");
@@ -421,17 +452,11 @@ namespace CmccConnect
         {
             try
             {
-                var next = local.ReadConfig();
-                bool resume = Paused;
-                next["PauseUntilUtc"] = resume ? "" : DateTime.UtcNow.AddMinutes(next.Int("PauseMinutes")).ToString("o");
-                if (resume) next["AutoRecover"] = true;
-                local.SaveConfig(next,false);
-                string marker = Path.Combine(local.Root,"service.enabled");
-                if (resume && !File.Exists(marker)) File.WriteAllText(marker, "Enabled\r\n");
-                config=next;
-                if (IsVisible) Say(resume ? "已恢复校园网自动恢复。" : "已暂停校园网自动恢复，网络监测继续。");
+                config=local.TogglePause();
+                if (IsVisible) Say("已保存暂停设置，等待后台确认。");
                 await Refresh(true);
             }
+            catch (InvalidDataException ex) { if (IsVisible) Say(ex.Message); }
             catch (Exception ex) { if (IsVisible) Say("无法修改暂停状态（" + ex.GetType().Name + "）。"); }
         }
         private async void OpenFaults() { Bring(); nav="故障中心"; faultSignature=""; Build(); await Refresh(true); }

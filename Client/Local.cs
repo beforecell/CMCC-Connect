@@ -83,22 +83,35 @@ namespace CmccConnect
         internal readonly bool Fixture;
         internal readonly Setting[] Schema;
         internal readonly int Version;
-        internal readonly Guid CampusInterface;
+        internal Guid CampusInterface
+        {
+            get
+            {
+                Guid id;
+                if (Guid.TryParse(Data.Read(Path.Combine(Root,"network.local.json")).Text("AdapterGuid"),out id)) return id;
+                Guid.TryParse(Data.Read(Path.Combine(Runtime,"current.json")).Map("Wifi").Text("AdapterId"),out id);
+                return id;
+            }
+        }
+        private static readonly System.Text.RegularExpressions.Regex PackageId =
+            new System.Text.RegularExpressions.Regex(@"^\d+\.\d+\.\d+-[a-f0-9]{12}$");
         internal const string TaskName = "CMCCConnect Watchdog";
         internal const string GuiRun = "CMCCConnectDesktop";
         internal Local(string root, bool fixture = false)
         {
             Root = root; Runtime = Path.Combine(root, "runtime"); Fixture = fixture;
-            var schema = Data.Read(Path.Combine(root, "settings.schema.json"));
+            string slot=Data.Read(Path.Combine(root,"active-package.json")).Text("Package");
+            string backend=PackageId.IsMatch(slot)?Path.Combine(root,"Packages",slot,"Backend"):root;
+            var schema = Data.Read(Path.Combine(backend, "settings.schema.json"));
             Version = schema.Int("Version");
-            Guid.TryParse(schema.Text("CampusInterface"), out CampusInterface);
             Schema = schema.Items("Fields").Select(row => new Setting(Data.Object(row))).ToArray();
-            if (Version != 1 || Schema.Length == 0) throw new InvalidDataException("缺少有效的 CMCC Connect 配置架构。");
+            if (Version != 2 || Schema.Length == 0) throw new InvalidDataException("缺少有效的 CMCC Connect 1.0.1 配置架构。");
         }
         internal Dictionary<string, object> Defaults()
         {
             var values = Schema.ToDictionary(field => field.Key, field => field.Default);
             values["Version"] = Version;
+            values["Revision"] = new string('0',32);
             return values;
         }
         internal string Validate(Dictionary<string, object> values)
@@ -111,6 +124,12 @@ namespace CmccConnect
                 if (setting.Default is string)
                 {
                     string raw = value as string;
+                    if(setting.Key=="Revision")
+                    {
+                        Guid revision;
+                        if(raw==null || !Guid.TryParseExact(raw,"N",out revision)) return "配置修订号无效。";
+                        continue;
+                    }
                     DateTimeOffset stamp;
                     if (raw == null || (raw.Length != 0 && (!raw.EndsWith("Z", StringComparison.Ordinal) ||
                         !DateTimeOffset.TryParseExact(raw, new[] {"yyyy-MM-ddTHH:mm:ss'Z'", "yyyy-MM-ddTHH:mm:ss.FFFFFFF'Z'"}, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out stamp))))
@@ -133,7 +152,7 @@ namespace CmccConnect
             if (File.Exists(path)) { values["AutoRecover"] = false; values["MaintainBypass"] = false; }
             return values;
         }
-        internal void SaveConfig(Dictionary<string, object> values, bool updateStartup)
+        internal Dictionary<string, object> SaveConfig(Dictionary<string, object> values, bool updateStartup, string expectedRevision)
         {
             string problem = Validate(values);
             if (problem != null) throw new InvalidDataException(problem);
@@ -143,6 +162,8 @@ namespace CmccConnect
             using (FileStream guard = LockConfig())
             {
                 var old = ReadConfig();
+                if(old.Text("Revision")!=expectedRevision) throw new InvalidDataException("配置已被其他入口修改。请重新打开设置再保存。");
+                safe["Revision"]=Guid.NewGuid().ToString("N");
                 if (!Fixture && updateStartup && safe.Flag("RayRecover") && !old.Flag("RayRecover") && RayStartAccess()!=0)
                     throw new InvalidDataException("当前 Windows 用户没有 RayLink 服务启动权限。请保持自动启动修复关闭。");
                 if (!Fixture && updateStartup && (old.Flag("BackgroundAtLogon") != safe.Flag("BackgroundAtLogon") || old.Int("WatchdogSec") != safe.Int("WatchdogSec")))
@@ -162,6 +183,34 @@ namespace CmccConnect
                     throw;
                 }
             }
+            return safe;
+        }
+        internal Dictionary<string,object> TogglePause()
+        {
+            using(FileStream guard=LockConfig())
+            {
+                var settings=ReadConfig();
+                if(!settings.Flag("Monitoring")) throw new InvalidDataException("监测已停止，请在设置中开启。");
+                if(!settings.Flag("AutoRecover")) throw new InvalidDataException("自动恢复已关闭，请在设置中明确开启。");
+                settings["PauseUntilUtc"]=settings.Time("PauseUntilUtc")>DateTimeOffset.Now?"":DateTime.UtcNow.AddMinutes(settings.Int("PauseMinutes")).ToString("o");
+                settings["Revision"]=Guid.NewGuid().ToString("N");
+                Data.Write(Path.Combine(Root,"config.json"),settings);
+                return settings;
+            }
+        }
+        internal static bool Fresh(DateTimeOffset at,DateTimeOffset now,double maxSeconds)
+        {
+            var age=(now-at).TotalSeconds;
+            return at!=DateTimeOffset.MinValue && age>=-3 && age<=maxSeconds;
+        }
+        internal static bool SampleFresh(Dictionary<string,object> snapshot,Dictionary<string,object> heartbeat,bool alive,DateTimeOffset now)
+        {
+            var sample=snapshot.Map("Sample");
+            string state=heartbeat.Text("State");
+            return alive && heartbeat.Flag("Monitoring") && state!="ProbeError" && state!="Checking" && state!="Starting" &&
+                sample.Text("Source")=="Production" && sample.Int("Pid")==heartbeat.Int("Pid") &&
+                sample.Int("Every")>=5 && sample.Time("At")>=heartbeat.Time("InvalidatedAtUtc") &&
+                Fresh(sample.Time("At"),now,sample.Int("Every")+30);
         }
         private FileStream LockConfig()
         {
@@ -180,14 +229,19 @@ namespace CmccConnect
         }
         internal static string TaskStatus()
         {
+            var info=ReadTask();
+            return info.Describe(null,DateTimeOffset.Now,60);
+        }
+        internal static TaskObservation ReadTask()
+        {
             try
             {
-                dynamic task = TaskFolder().GetTask(TaskName);
-                if (!task.Enabled) return "已停用";
-                int result = task.LastTaskResult;
-                return result == 0 || result == 0x41301 ? "已启用" : "任务结果 0x" + result.ToString("X");
+                dynamic task=TaskFolder().GetTask(TaskName);
+                DateTime when=task.LastRunTime;
+                return new TaskObservation {Known=true,Enabled=task.Enabled,Result=task.LastTaskResult,
+                    Last=when.Year<2000?DateTimeOffset.MinValue:new DateTimeOffset(when)};
             }
-            catch (Exception) { return "未找到或不可读取"; }
+            catch(Exception) { return new TaskObservation(); }
         }
         private static void ChangeTask(bool enabled, int seconds)
         {
@@ -260,5 +314,22 @@ namespace CmccConnect
         private static extern IntPtr OpenService(IntPtr manager, string name, uint access);
         [DllImport("advapi32")]
         private static extern bool CloseServiceHandle(IntPtr service);
+    }
+    internal sealed class TaskObservation
+    {
+        internal bool Known,Enabled;
+        internal int Result;
+        internal DateTimeOffset Last;
+        internal string Describe(Dictionary<string,object> guardian,DateTimeOffset now,int interval)
+        {
+            if(!Known)return "未找到或不可读取";
+            if(!Enabled)return "已停用";
+            if(Result!=0 && Result!=0x41301)return "任务结果 0x"+Result.ToString("X");
+            if(guardian==null)return "已启用";
+            if(!Local.Fresh(Last,now,interval*2+30) || !Local.Fresh(guardian.Time("AtUtc"),now,interval*2+30))return "已启用，检查超时";
+            string state=guardian.Text("State");
+            return state=="Healthy"?"运行正常":state=="Grace"?"唤醒或启动宽限":state=="Late"?"监测心跳过期":
+                state=="Backoff"?"等待下次启动":"已启用 · "+Strings.State(state);
+        }
     }
 }

@@ -64,6 +64,7 @@ try {
         $daemon = Join-Path $dir 'CMCC-Daemon.ps1'
         Copy-Item -LiteralPath (Join-Path $source 'CMCC-Daemon.ps1') -Destination $daemon
         Copy-Item -LiteralPath (Join-Path $source 'settings.schema.json') -Destination $dir
+        Copy-Item -LiteralPath (Join-Path $source 'Cmcc-Power.ps1') -Destination $dir
         $base = [IO.File]::ReadAllText((Join-Path $source 'Cmcc-Network.ps1'))
         [IO.File]::WriteAllText((Join-Path $dir 'Cmcc-Network.ps1'), ($base + $shim), [Text.UTF8Encoding]::new($true))
         $metrics = [IO.File]::ReadAllText((Join-Path $source 'Cmcc-DesktopBackend.ps1'))

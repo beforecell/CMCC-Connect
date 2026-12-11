@@ -1,9 +1,19 @@
 ﻿# Shared by the background and interactive entry points. Windows PowerShell 5.1.
 $script:cmccSsid = 'CMCC-EDU'
-$script:cmccAdapterGuid = [guid]'00000000-0000-0000-0000-000000000000'
+$script:cmccAdapterGuid = [guid]::Empty
+$script:cmccAdapterPinned = $false
 $script:cmccPortalHost = 'wlan.jsyd139.com'
 $script:cmccMicrosoftProbe = 'http://www.msftconnecttest.com/connecttest.txt'
 $script:cmccEncoding = [Text.UTF8Encoding]::new($false)
+$script:cmccJsonDateStrings = (Get-Command ConvertFrom-Json).Parameters.ContainsKey('DateKind')
+
+function Initialize-CmccInterface {
+    param([string]$Directory)
+    $local = Read-CmccRuntime (Join-Path $Directory 'network.local.json')
+    $id = $local.AdapterGuid -as [guid]
+    $script:cmccAdapterPinned = $null -ne $id -and $id -ne [guid]::Empty
+    if ($script:cmccAdapterPinned) { $script:cmccAdapterGuid = $id }
+}
 
 function Invoke-CmccNative {
     param([string]$Name, [string]$Arguments, [int]$TimeoutSec, [string]$InputText)
@@ -122,7 +132,7 @@ function Get-CmccProbeSample {
 }
 
 function Get-CmccInternet {
-    param([ipaddress]$Source, [int]$TimeoutSec = 3)
+    param([ipaddress]$Source, [int]$TimeoutSec = 3, [switch]$VerifyAll)
     $probes = @(
         @{ Label = 'Microsoft'; Url = $script:cmccMicrosoftProbe; Status = 200; Body = 'Microsoft Connect Test' }
         @{ Label = 'Huawei'; Url = 'http://connectivitycheck.platform.hicloud.com/generate_204'; Status = 204 }
@@ -140,7 +150,7 @@ function Get-CmccInternet {
         if ($response.ExitCode -eq 6) { $dnsFailures++ }
         $results += Get-CmccProbeSample $probe.Label $response $verified
         $portal = Find-CmccPortal $response
-        if ($portal -or $confirmed -ge 2) { break }
+        if ($portal -or ($confirmed -ge 2 -and -not $VerifyAll)) { break }
     }
     if (-not $portal -and $confirmed -eq 0) {
         # A name-independent HTTP request can expose the provider portal when DNS is broken.
@@ -199,6 +209,12 @@ function Get-CmccLink {
     $state = [pscustomobject]@{ State = 'LinkUnknown'; Detail = ''; Name = ''; Source = $null; Dhcp = $false; Alternate = $false; Wlan = $null }
     if ($wlan.ExitCode -ne 0) { return $state }
     $interfaces = @(ConvertFrom-CmccWlan $wlan.Text)
+    if (-not $script:cmccAdapterPinned) {
+        $associated = @($interfaces | Where-Object Ssid -eq $script:cmccSsid)
+        if ($associated.Count -eq 1) { $script:cmccAdapterGuid = $associated[0].Guid }
+        elseif ($interfaces.Count -eq 1) { $script:cmccAdapterGuid = $interfaces[0].Guid }
+        else { $script:cmccAdapterGuid = [guid]::Empty }
+    }
     $campus = $interfaces | Where-Object Guid -eq $script:cmccAdapterGuid | Select-Object -First 1
     $state.Wlan = $campus
     $state.Alternate = [bool]($interfaces | Where-Object { $_.Ssid -and $_.Ssid -ne $script:cmccSsid })
@@ -300,7 +316,11 @@ function Read-CmccRuntime {
         $share = [IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete
         $file = [IO.File]::Open($Path, [IO.FileMode]::Open, [IO.FileAccess]::Read, $share)
         $reader = [IO.StreamReader]::new($file)
-        try { $reader.ReadToEnd() | ConvertFrom-Json -ErrorAction Stop }
+        try {
+            $text=$reader.ReadToEnd()
+            if($script:cmccJsonDateStrings){$text|ConvertFrom-Json -DateKind String -ErrorAction Stop}
+            else{$text|ConvertFrom-Json -ErrorAction Stop}
+        }
         catch [ArgumentException] { return }
         finally { $reader.Dispose() }
     } catch [IO.FileNotFoundException] {
@@ -339,7 +359,8 @@ function Write-CmccLog {
             while ([IO.File]::Exists($target)) { $part++; $target = Join-Path $Directory "$base-part-$part.jsonl" }
             [IO.File]::Move($path,$target)
         }
-        $entry = [ordered]@{ Time = $date.ToString('o'); Component = $Component; Pid = $PID; Event = $Event; Data = $Data }
+        $entry = [ordered]@{ Time=$date.ToString('o'); Component=$Component; Pid=$PID; Event=$Event; Data=$Data
+            Dataset = $(if ($script:cmccDataset) { $script:cmccDataset } else { 'Production' }) }
         [IO.File]::AppendAllText($path, (($entry | ConvertTo-Json -Depth 6 -Compress) + [Environment]::NewLine), $script:cmccEncoding)
     } catch [IO.IOException] {} catch [UnauthorizedAccessException] {}
 }

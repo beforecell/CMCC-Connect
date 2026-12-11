@@ -9,6 +9,38 @@ namespace CmccConnect
 {
     internal static class Verification
     {
+        internal static void Stability(Local app,int hours,string path)
+        {
+            var now=DateTimeOffset.Now;
+            var from=now.AddHours(-hours);
+            var live=new BackgroundData(app).Read(from,now,true);
+            var installed=Data.Read(Path.Combine(app.Root,"desktop-install.json")).Time("InstalledAt");
+            var samples=live.Samples.Where(s=>s.Version=="1.0.1").ToList();
+            var events=live.Events.Where(e=>installed==DateTimeOffset.MinValue || e.At>=installed).ToList();
+            var report=new Report(from,now,samples,events);
+            var memory=samples.Where(s=>s.Memory.HasValue).Select(s=>s.Memory.Value).ToArray();
+            var cpu=samples.Where(s=>s.Cpu.HasValue).Select(s=>s.Cpu.Value).ToArray();
+            var threads=samples.Where(s=>s.Threads.HasValue).Select(s=>s.Threads.Value).ToArray();
+            int quarter=Math.Max(1,memory.Length/4);
+            long bytes=Directory.Exists(app.Runtime)?Directory.GetFiles(app.Runtime,"*.jsonl").Sum(f=>new FileInfo(f).Length):0;
+            Data.Write(path,new
+            {
+                Version="1.0.1", RequestedHours=hours, Checked=now.ToString("o"),
+                First=samples.Count==0?null:samples[0].At.ToLocalTime().ToString("o"),
+                Last=samples.Count==0?null:samples.Last().At.ToLocalTime().ToString("o"),
+                ObservedWindowReached=installed!=DateTimeOffset.MinValue && installed<=from && samples.Count>1 && samples[0].At<=from.AddSeconds(60),
+                Coverage=report.Coverage, ValidSeconds=report.Online+report.Offline, report.Unknown, report.Continuous,
+                SampleCount=samples.Count, CpuMean=cpu.Length==0?(double?)null:cpu.Average(), CpuMax=cpu.Length==0?(double?)null:cpu.Max(),
+                PrivateMax=memory.Length==0?(double?)null:memory.Max(),
+                PrivateDelta=memory.Length<4?(double?)null:memory.Skip(memory.Length-quarter).Average()-memory.Take(quarter).Average(),
+                PeakThreads=threads.Length==0?(double?)null:threads.Max(), WorkerInstancesObserved=samples.Select(s=>s.Pid).Distinct().Count(),
+                RuntimeJsonlBytes=bytes, ProbeCount=samples.Sum(s=>s.Total), HttpBytes=samples.Sum(s=>s.HttpBytes),
+                Attempts=events.Count(e=>e.Event=="ReconnectAttempt"), AttemptedWithoutObservedRecovery=report.Faults.Count(f=>f.Attempted&&!f.Verified),
+                PortalCount=report.PortalCount, Takeovers=events.Count(e=>e.Event=="StoppedUnresponsiveWorker"||e.Event=="WorkerExited"),
+                RayFailures=events.Count(e=>e.Event=="RayFailure"), SleepEvents=events.Count(e=>e.Event=="Sleep"),
+                WakeEvents=events.Count(e=>e.Event=="Wake"), BootEvents=events.Count(e=>e.Event=="WindowsBoot")
+            });
+        }
         internal static int Run(Local app, string path)
         {
             var output = new Dictionary<string, object>();
@@ -38,6 +70,25 @@ namespace CmccConnect
                 defaults["NormalSec"]=30;defaults["Version"]=20;cases["NewerSchemaRejected"]=app.Validate(defaults)!=null;
                 cases["ProductionAndSyntheticSeparated"] = Sample.Read(new Dictionary<string,object>{{"Source","Observe"}})==null &&
                     Sample.Read(new Dictionary<string,object>{{"Source","Fixture"}})==null;
+                var mixed=new Report(start,start.AddSeconds(40),new[]{
+                    Row(start,0,"WifiDisconnected"),Row(start,12,"Portal"),Row(start,21,"Online")
+                }.ToList(), new List<Evidence>());
+                cases["MixedOutageKeepsChronology"] = mixed.Faults.Count(f=>f.InternetEpisode)==1 && mixed.Faults[0].Group=="Mixed" &&
+                    mixed.Faults[0].Transitions.Count==2 && mixed.Faults[0].Verified;
+                var endOfClockJump=new[]{Row(start,0,"Online"),Row(start,30,"Online")}.ToList();
+                endOfClockJump[0].ClockMs=1000;endOfClockJump[1].ClockMs=401000;
+                var jump=new Report(start,start.AddSeconds(40),endOfClockJump,new List<Evidence>());
+                cases["WallClockJumpIsUnobserved"] = jump.Unknown==30 && jump.Online==10;
+                var beat=new Dictionary<string,object>{{"Pid",3},{"Monitoring",true},{"State","Online"}};
+                var liveSample=new Dictionary<string,object>{{"Pid",3},{"Every",30},{"Source","Production"},{"At",start.ToString("o")}};
+                var snapshot=new Dictionary<string,object>{{"Sample",liveSample}};
+                cases["CurrentSnapshotAssociationAndAge"] = Local.SampleFresh(snapshot,beat,true,start.AddSeconds(10)) &&
+                    !Local.SampleFresh(snapshot,beat,true,start.AddSeconds(601)) && !Local.SampleFresh(snapshot,beat,false,start.AddSeconds(10));
+                liveSample["Pid"]=4;
+                cases["PreviousWorkerSnapshotIsRejected"]=!Local.SampleFresh(snapshot,beat,true,start.AddSeconds(10));
+                var task=new TaskObservation{Known=true,Enabled=true,Last=start,Result=0};
+                cases["TaskExistsButGuardianStale"]=task.Describe(new Dictionary<string,object>{{"AtUtc",start.AddMinutes(-9).ToString("o")}},
+                    start.AddSeconds(12),60).Contains("超时");
                 var hb=Data.Read(Path.Combine(app.Runtime,"heartbeat.json"));
                 output["LiveHeartbeat"] = Local.ProcessAlive(hb);
                 output["LiveState"] = hb.Text("State");

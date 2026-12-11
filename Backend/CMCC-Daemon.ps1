@@ -2,19 +2,22 @@
 .SYNOPSIS
     Monitor the configured CMCC-EDU interface in the signed-in Windows session.
 #>
-param([switch]$ObserveOnly, [switch]$Fixture)
+param([switch]$ObserveOnly, [switch]$Fixture, [string]$DataRoot = $PSScriptRoot)
 
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'Cmcc-Network.ps1')
 . (Join-Path $PSScriptRoot 'Cmcc-DesktopBackend.ps1')
-$switchFile = Join-Path $PSScriptRoot 'service.enabled'
+. (Join-Path $PSScriptRoot 'Cmcc-Power.ps1')
+Initialize-CmccInterface $DataRoot
 $runtimeName = if ($ObserveOnly) { 'observe' } else { 'runtime' }
-$runtime = Join-Path $PSScriptRoot $runtimeName
+$runtime = Join-Path $DataRoot $runtimeName
 $null = [IO.Directory]::CreateDirectory($runtime)
 $heartbeatPath = Join-Path $runtime 'heartbeat.json'
 $snapshotPath = Join-Path $runtime 'current.json'
 $requestPath = Join-Path $runtime 'check-request.json'
+$portalPath = Join-Path $runtime 'portal-state.json'
 $dataset = if ($ObserveOnly) { 'Observe' } elseif ($Fixture) { 'Fixture' } else { 'Production' }
+$script:cmccDataset = $dataset
 
 function Watch-CmccEvent {
     param([string]$Log, [string]$Filter, [string]$Id)
@@ -77,7 +80,7 @@ function Update-CmccProxyBypass {
         'quark.cn', '*.quark.cn', 'uc.cn', '*.uc.cn', 'ucweb.com', '*.ucweb.com',
         'alikunlun.com', '*.alikunlun.com', 'aliyuncs.com', '*.aliyuncs.com')
     $missing = @($required | Where-Object { $_ -notin $entries })
-    if (-not $missing.Count -or -not (Test-Path -LiteralPath $switchFile)) { return }
+    if (-not $missing.Count -or -not (Test-CmccAutoRecover (Read-CmccConfig $DataRoot).Value)) { return }
 
     Set-ItemProperty -LiteralPath $proxyKey -Name ProxyOverride -Value (($entries + $missing) -join ';')
     if (-not ('CmccProxyRefresh' -as [type])) {
@@ -89,12 +92,12 @@ function Update-CmccProxyBypass {
 }
 
 function Invoke-CmccRecovery {
-    param([string]$Action, $Link, $Observation, $Policy, $Config)
+    param([string]$Action, $Link, $Observation, $Config, $Portal)
     $recoveryLock = Enter-CmccRecovery $runtime
     if (-not $recoveryLock) { return }
     try {
         $fresh = Get-CmccLink
-        if ($fresh.Alternate -or -not (Test-CmccAutoRecover $Config $switchFile)) { return }
+        if ($fresh.Alternate -or -not (Test-CmccAutoRecover $Config)) { return }
         switch ($Action) {
             'Wifi' {
                 if ($fresh.State -ne 'WifiDisconnected') { return }
@@ -110,10 +113,13 @@ function Invoke-CmccRecovery {
             }
             'Portal' {
                 if ($fresh.State -ne 'Associated' -or -not $fresh.Source.Equals($Link.Source)) { return }
-                Write-CmccLog $runtime 'monitor' 'ReconnectAttempt' @{ Action = $Action }
+                if (-not (Start-CmccPortalAttempt $portalPath $Portal ([datetime]::UtcNow))) { return }
+                Write-CmccLog $runtime 'monitor' 'ReconnectAttempt' @{ Action=$Action; Attempt=$Portal.Attempts; NextUtc=$Portal.NextUtc }
                 $result = Invoke-CmccPortal $Observation.Portal $fresh.Source
-                if ($result -eq 'InteractiveForm') { $Policy.InteractiveRequired = $true }
-                $data = @{ Result = $result; VerifyPending = $true }
+                if ($result -eq 'InteractiveForm') { $Portal.Mode = 'Interactive' }
+                $Portal.Last = $result
+                Write-CmccRuntime $portalPath $Portal
+                $data = @{ Result=$result; VerifyPending=$true; Mode=$Portal.Mode }
             }
         }
         $data.Action = $Action
@@ -126,10 +132,12 @@ $mutex = $null
 $ownsMutex = $false
 $lock = $null
 $watchers = @()
+$powerRequest = $null
+$powerRetry = [datetime]::MinValue
 try {
     $installed = Join-Path $env:LOCALAPPDATA 'CMCCConnect'
-    if ($Fixture -and $PSScriptRoot -eq $installed) { throw [InvalidOperationException]::new('Fixture mode requires an isolated project directory.') }
-    if (-not $ObserveOnly -and $PSScriptRoot -eq $installed) {
+    if ($Fixture -and $DataRoot -eq $installed) { throw [InvalidOperationException]::new('Fixture mode requires an isolated project directory.') }
+    if (-not $ObserveOnly -and $DataRoot -eq $installed) {
         # Honor the existing launcher's mutex during an upgrade and during rollback.
         $mutex = [Threading.Mutex]::new($false, 'Local\CMCCConnectDaemon')
         try { $ownsMutex = $mutex.WaitOne(0) } catch [Threading.AbandonedMutexException] { $ownsMutex = $true }
@@ -143,6 +151,7 @@ try {
     $heartbeat = @{
         Pid = $PID; StartUtcTicks = $process.StartTime.ToUniversalTime().Ticks
         Session = $process.SessionId; State = 'Starting'; Enabled = $false; ObserveOnly = [bool]$ObserveOnly
+        Version = '1.0.1'; ConfigRevision=''; Mode='Pending'; Monitoring=$false; PowerRequest='Off'
     }
     $heartbeat.AtUtc = [datetime]::UtcNow.ToString('o')
     Write-CmccRuntime $heartbeatPath $heartbeat
@@ -165,15 +174,16 @@ try {
     $manualUntil = [datetime]::MinValue
     $oldState = ''
     $lastRemote = ''
-    $wasEnabled = $null
-    $lastSwitchWrite = $null
+    $previousMode = ''
     $lastRequest = ''
     $configStamp = ''
     $config = [pscustomobject](New-CmccConfig)
     $previousSample = $null
     $remoteStopped = 0
     $remote = $null
+    $rayObservedAt = $proxyObservedAt = ''
     $proxyState = 'Unknown'
+    $portal = Get-CmccPortalLedger $portalPath
     $policy = New-CmccRecoveryState
     $waitStarted = [datetime]::UtcNow
 
@@ -181,29 +191,48 @@ try {
         $now = [datetime]::UtcNow
         if ($now -ge $nextConfig) {
             $nextConfig = $now.AddSeconds(4)
-            $configFile = Get-Item -LiteralPath (Join-Path $PSScriptRoot 'config.json') -ErrorAction SilentlyContinue
+            $configFile = Get-Item -LiteralPath (Join-Path $DataRoot 'config.json') -ErrorAction SilentlyContinue
             $stamp = if ($configFile) { '{0}/{1}' -f $configFile.LastWriteTimeUtc.Ticks, $configFile.Length } else { 'Missing' }
             if ($stamp -ne $configStamp) {
-                $configStamp = $stamp
-                $loaded = Read-CmccConfig $PSScriptRoot -Repair:(-not $ObserveOnly)
-                $config = $loaded.Value
-                $nextCheck = $lastPoll.AddSeconds(5)
-                $nextSummary = $now
-                $nextMaintenance = $now
-                Write-CmccLog $runtime 'monitor' 'ConfigLoaded' @{ State = $loaded.State; Version = $config.Version; NormalSec = $config.NormalSec; AutoRecover = $config.AutoRecover }
+                $loaded = Read-CmccConfig $DataRoot -Repair:(-not $ObserveOnly)
+                if ($loaded.Accepted -or $ObserveOnly) {
+                    $configStamp = $stamp
+                    $config = $loaded.Value
+                    $nextCheck = $lastPoll.AddSeconds(5)
+                    $nextSummary = $nextMaintenance = $nextHeartbeat = $now
+                    $heartbeat.ConfigRevision = $config.Revision
+                    $heartbeat.ConfigAppliedAtUtc = $now.ToString('o')
+                    $heartbeat.ConfigState = $loaded.State
+                    Write-CmccLog $runtime 'monitor' 'ConfigLoaded' @{ State=$loaded.State; Version=$config.Version; NormalSec=$config.NormalSec; AutoRecover=$config.AutoRecover }
+                }
             }
         }
-        $marker = Get-Item -LiteralPath $switchFile -ErrorAction SilentlyContinue
-        $enabled = Test-CmccAutoRecover $config $switchFile $now
-        if ($enabled -ne $wasEnabled -or ($enabled -and $marker.LastWriteTimeUtc -ne $lastSwitchWrite)) {
-            $policy = New-CmccRecoveryState
-            $manualUntil = [datetime]::MinValue
+        $mode = Get-CmccOperatingMode $config $now
+        $enabled = $mode -eq 'Automatic'
+        if ($mode -ne $previousMode) {
             $nextCheck = $nextHeartbeat = $nextProxy = $now
             $heartbeat.Enabled = $enabled
-            Write-CmccLog $runtime 'monitor' 'Switch' @{ Enabled = $enabled }
+            $heartbeat.Mode = $mode
+            $heartbeat.Monitoring = $config.Monitoring
+            if ($mode -eq 'Stopped') {
+                $heartbeat.State='MonitoringStopped';$heartbeat.InvalidatedAtUtc=$now.ToString('o')
+                $oldState='';$previousSample=$null
+            }
+            elseif ($previousMode -eq 'Stopped') { $heartbeat.State = 'Checking' }
+            Write-CmccLog $runtime 'monitor' 'Switch' @{ Enabled=$enabled; Mode=$mode }
         }
-        $wasEnabled = $enabled
-        $lastSwitchWrite = $marker.LastWriteTimeUtc
+        $previousMode = $mode
+        $keepAwake = $config.Monitoring -and $config.Unattended -and -not ($ObserveOnly -or $Fixture)
+        if (-not $keepAwake -and ($powerRequest -or $heartbeat.PowerRequest -ne 'Off')) {
+            if ($powerRequest) { $powerRequest.Dispose(); $powerRequest = $null }
+            $heartbeat.PowerRequest = 'Off'
+            $nextHeartbeat = $now
+        } elseif ($keepAwake -and -not $powerRequest -and $now -ge $powerRetry) {
+            try { $powerRequest = New-CmccPowerRequest; $heartbeat.PowerRequest = 'Active' }
+            catch { $heartbeat.PowerRequest = 'Failed'; $powerRetry = $now.AddMinutes(5) }
+            $nextHeartbeat = $now
+            Write-CmccLog $runtime 'monitor' 'PowerRequest' @{ State=$heartbeat.PowerRequest }
+        }
         $request = Read-CmccRuntime $requestPath
         $requestedAt = $request.AtUtc -as [datetime]
         if ($request.Id -match '^[a-f0-9]{32}$' -and $lastRequest -ne $request.Id -and $requestedAt -and
@@ -236,13 +265,29 @@ try {
                     if ($notice.Source -eq 'CmccWlan' -and $notice.Id -eq 8001) { $manualUntil = [datetime]::MinValue }
                 }
                 if ($config.EventTrigger) { $nextCheck = $lastPoll.AddSeconds(5) }
-                if ($resumed) { $previousSample = $null }
+                if ($resumed) {
+                    $previousSample = $null
+                    if($config.Monitoring){$heartbeat.State='Checking'}
+                    $heartbeat.InvalidatedAtUtc=$now.ToString('o')
+                    $nextHeartbeat=$nextRemote=$nextProxy=$now
+                    if($powerRequest){
+                        $powerRequest.Dispose();$powerRequest=$null;$powerRetry=$now
+                        $heartbeat.PowerRequest='Reacquiring'
+                        $nextHeartbeat=$now
+                    }
+                }
                 if ($resumed) { Write-CmccLog $runtime 'monitor' 'ResumeObserved' @{} }
+        }
+        if (-not $config.Monitoring) {
+            $waitStarted = [datetime]::UtcNow
+            Wait-Event -Timeout 2 | Out-Null
+            continue
         }
 
         if ($now -ge $nextProxy) {
                 $nextProxy = $now.AddSeconds(10)
                 $currentProxy = Read-CmccProxyState
+                $proxyObservedAt = $now.ToString('o')
                 if ($currentProxy -ne $proxyState) {
                     $proxyState = $currentProxy
                     Write-CmccLog $runtime 'monitor' 'ProxyState' @{ State = $proxyState }
@@ -254,6 +299,7 @@ try {
         if ($now -ge $nextRemote) {
                 $nextRemote = $now.AddSeconds(60)
                 $remote = Get-CmccRayState
+                $rayObservedAt = $now.ToString('o')
                 $remoteKey = $remote | ConvertTo-Json -Compress
                 if ($remoteKey -ne $lastRemote) {
                     Write-CmccLog $runtime 'monitor' 'RemoteService' @{ RayLink=$remote.State; ServicePid=$remote.ServicePid; WatchProcess=$remote.Watch; Client=$remote.Client; StartMode=$remote.StartMode }
@@ -282,13 +328,20 @@ try {
                 $nextCheck = $now.AddSeconds($config.NormalSec)
                 try {
                     $link = Get-CmccLink
-                    $observation = if ($link.State -eq 'Associated') { Get-CmccInternet $link.Source $config.TimeoutSec }
+                    $verifyPortal = $oldState -eq 'Portal' -or $portal.Attempts -gt 0
+                    $observation = if ($link.State -eq 'Associated') { Get-CmccInternet $link.Source $config.TimeoutSec -VerifyAll:$verifyPortal }
                         else { [pscustomobject]@{ State = $link.State; Portal = $null; Probes = @() } }
                     $now = [datetime]::UtcNow
                     $heartbeat.State = $observation.State
-                    $action = Get-CmccRecoveryAction $policy $observation.State $now $link.Dhcp ($link.Alternate -or $now -lt $manualUntil -or -not $enabled) $config.ConfirmCount
+                    if ($observation.State -eq 'Online' -and $portal.Attempts -gt 0) {
+                        Write-CmccLog $runtime 'monitor' 'PortalVerified' @{ Attempts=$portal.Attempts; Last=$portal.Last }
+                        [IO.File]::Delete($portalPath)
+                        $portal = Get-CmccPortalLedger $portalPath
+                    }
+                    $portalDeferred = $observation.State -eq 'Portal' -and -not (Test-CmccPortalDue $portal $now)
+                    $action = Get-CmccRecoveryAction $policy $observation.State $now $link.Dhcp ($link.Alternate -or $now -lt $manualUntil -or -not $enabled -or $portalDeferred) $config.ConfirmCount
                     $auth = switch ($observation.State) {
-                        'Portal' { if ($policy.InteractiveRequired) { 'InteractiveRequired' } else { 'PortalDetected' } }
+                        'Portal' { if ($portal.Mode -eq 'Interactive') { 'InteractiveRequired' } elseif ($portal.Mode -eq 'Exhausted') { 'PortalExhausted' } else { 'PortalDetected' } }
                         'Online' { 'NoPortalObserved' }
                         default { 'Unknown' }
                     }
@@ -315,28 +368,32 @@ try {
                         $sample = Get-CmccSample $link $observation $previousSample $now $interval $dataset $process
                         $previousSample = $sample
                         Add-CmccSample $runtime $sample
-                        $snapshot = @{ Sample=$sample; Wifi=(Get-CmccLinkDetail $link); Ray=$remote; Proxy=$proxyState; Auth=$auth; Enabled=$enabled; Stage='Observed' }
+                        $snapshot = @{ Sample=$sample; Wifi=(Get-CmccLinkDetail $link); Ray=$remote; RayAtUtc=$rayObservedAt; Proxy=$proxyState; ProxyAtUtc=$proxyObservedAt
+                            Auth=$auth; Enabled=$enabled; Stage='Observed'; PortalAttempts=$portal.Attempts; PortalRetryUtc=$portal.NextUtc }
                         Write-CmccRuntime $snapshotPath $snapshot
                     } catch { Write-CmccLog $runtime 'monitor' 'SampleWriteFailed' @{ ErrorType=$_.Exception.GetType().Name } }
 
-                    if ($action -and -not $ObserveOnly -and (Test-Path -LiteralPath $switchFile) -and
-                        $enabled) {
-                        $latest = (Read-CmccConfig $PSScriptRoot).Value
+                    if ($action -and -not $ObserveOnly -and $enabled) {
+                        $latest = (Read-CmccConfig $DataRoot).Value
                         if ($snapshot) {
                             $snapshot.Stage = 'Recovering'
                             try { Write-CmccRuntime $snapshotPath $snapshot } catch [IO.IOException] {}
                         }
-                        if (Invoke-CmccRecovery $action $link $observation $policy $latest) {
+                        if (Invoke-CmccRecovery $action $link $observation $latest $portal) {
                             $nextCheck = [datetime]::UtcNow.AddSeconds(5)
                         }
                         if ($snapshot) {
                             $snapshot.Stage = 'Verifying'
-                            if ($policy.InteractiveRequired) { $snapshot.Auth = 'InteractiveRequired'; $snapshot.Stage = 'Observed' }
+                            if ($portal.Mode -in @('Interactive','Exhausted')) {
+                                $snapshot.Auth = if ($portal.Mode -eq 'Interactive') { 'InteractiveRequired' } else { 'PortalExhausted' }
+                                $snapshot.Stage = 'Observed'
+                            }
                             try { Write-CmccRuntime $snapshotPath $snapshot } catch [IO.IOException] {}
                         }
                     }
                 } catch {
                     $heartbeat.State = 'ProbeError'
+                    $nextHeartbeat = $now
                     $nextCheck = [datetime]::UtcNow.AddSeconds(15)
                     Write-CmccLog $runtime 'monitor' 'ProbeError' @{ ErrorType = $_.Exception.GetType().Name }
                 }
@@ -350,6 +407,7 @@ try {
     }
     exit 1
 } finally {
+    if ($powerRequest) { $powerRequest.Dispose() }
     foreach ($watcher in $watchers) { $watcher.Dispose() }
     foreach ($id in @('CmccWlan', 'CmccNcsi', 'CmccWake')) { Unregister-Event -SourceIdentifier $id -ErrorAction SilentlyContinue }
     if ($lock) { $lock.Dispose() }

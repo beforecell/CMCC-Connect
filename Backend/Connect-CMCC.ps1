@@ -1,8 +1,9 @@
-﻿param([switch]$InspectOnly)
+﻿param([switch]$InspectOnly, [string]$DataRoot = $PSScriptRoot)
 
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'Cmcc-Network.ps1')
-$runtime = Join-Path $PSScriptRoot 'runtime'
+Initialize-CmccInterface $DataRoot
+$runtime = Join-Path $DataRoot 'runtime'
 $recoveryLock = $null
 try {
     $link = Get-CmccLink

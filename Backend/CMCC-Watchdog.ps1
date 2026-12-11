@@ -1,99 +1,121 @@
-﻿param([switch]$OnEnable, [switch]$AtLogon)
+param([switch]$OnEnable,[switch]$AtLogon,[string]$DataRoot=$PSScriptRoot)
 
-$ErrorActionPreference = 'Stop'
+$ErrorActionPreference='Stop'
 . (Join-Path $PSScriptRoot 'Cmcc-Network.ps1')
 . (Join-Path $PSScriptRoot 'Cmcc-DesktopBackend.ps1')
-$config = (Read-CmccConfig $PSScriptRoot).Value
-if (-not $config.BackgroundAtLogon -and -not $OnEnable) { return }
+$runtime=Join-Path $DataRoot 'runtime'
+$null=[IO.Directory]::CreateDirectory($runtime)
+$guard=$null
+$status=@{ AtUtc=[datetime]::UtcNow.ToString('o'); State='Starting'; Worker=0; Version='1.0.1' }
+$statePath=Join-Path $runtime 'watchdog.json'
+$heartPath=Join-Path $runtime 'heartbeat.json'
+$daemon=Join-Path $PSScriptRoot 'CMCC-Daemon.ps1'
+$expected='(?i)(?:^|\s)-File\s+(?:"{0}"|{0})(?:\s|$)' -f [regex]::Escape($daemon)
 
-$runtime = Join-Path $PSScriptRoot 'runtime'
-$null = [IO.Directory]::CreateDirectory($runtime)
-$guard = $null
+function Get-CmccWorkerIdentity {
+    Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" -OperationTimeoutSec 4 |
+        Where-Object { $_.CommandLine -match $expected -and $_.CommandLine -notmatch '(?i)(?:^|\s)-(?:ObserveOnly|Fixture)(?:\s|$)' }
+}
+
+function Get-CmccHeartbeatAge {
+    param($Heartbeat,[datetime]$Now)
+    $at=$Heartbeat.AtUtc -as [datetime]
+    if ($at) { ($Now-$at.ToUniversalTime()).TotalSeconds } else { [double]::PositiveInfinity }
+}
+
 try {
-    try { $guard = [IO.File]::Open((Join-Path $runtime 'watchdog.lock'), 'OpenOrCreate', 'ReadWrite', 'None') }
+    try { $guard=[IO.File]::Open((Join-Path $runtime 'watchdog.lock'),'OpenOrCreate','ReadWrite','None') }
     catch [IO.IOException] { return }
-
-    $now = [datetime]::UtcNow
-    $statePath = Join-Path $runtime 'watchdog.json'
-    $state = Read-CmccRuntime $statePath
-    if (-not $state) { $state = [pscustomobject]@{ Attempts = 0; RetryUtc = ''; StalePid = 0; StaleUtc = ''; MissingPid = 0 } }
-    if (-not $state.PSObject.Properties['MissingPid']) { $state | Add-Member -NotePropertyName MissingPid -NotePropertyValue 0 }
-    $heartbeat = Read-CmccRuntime (Join-Path $runtime 'heartbeat.json')
-    $worker = $null
-    $heartbeatPid = $heartbeat.Pid -as [int]
-    $heartbeatStart = $heartbeat.StartUtcTicks -as [long]
-    $heartbeatAt = $heartbeat.AtUtc -as [datetime]
-    if ($heartbeatPid -gt 0 -and $heartbeatStart -and $heartbeatAt -and -not $heartbeat.ObserveOnly) {
-        $worker = Get-Process -Id $heartbeatPid -ErrorAction SilentlyContinue
-        if ($worker -and $worker.StartTime.ToUniversalTime().Ticks -ne $heartbeatStart) { $worker = $null }
+    $now=[datetime]::UtcNow
+    $config=(Read-CmccConfig $DataRoot).Value
+    $status.Threshold=$config.HeartbeatSec
+    if (-not $config.BackgroundAtLogon -and -not $OnEnable) { $status.State='Disabled'; return }
+    $state=Read-CmccRuntime $statePath
+    if (-not $state -or -not $state.PSObject.Properties['SuspectTicks'] -or ($state.Attempts -as [int]) -notin 0..4) {
+        $state=[pscustomobject]@{ Attempts=0; RetryUtc=''; SuspectTicks=0L; SuspectUtc=''; MissingTicks=0L }
     }
-    Write-CmccRuntime (Join-Path $runtime 'watchdog-status.json') @{ AtUtc=$now.ToString('o'); Worker=$heartbeatPid; State='Checked'; Threshold=$config.HeartbeatSec }
-    $daemon = Join-Path $PSScriptRoot 'CMCC-Daemon.ps1'
-    if ($worker) {
-        if (($now - $heartbeatAt.ToUniversalTime()).TotalSeconds -le $config.HeartbeatSec) {
-            if ($state.StalePid -or ($state.Attempts -and ($now - $worker.StartTime.ToUniversalTime()).TotalSeconds -ge 120)) {
-                $state.StalePid = 0
-                $state.StaleUtc = ''
-                if (($now - $worker.StartTime.ToUniversalTime()).TotalSeconds -ge 120) { $state.Attempts = 0; $state.RetryUtc = '' }
-                Write-CmccRuntime $statePath $state
-            }
-            return
-        }
-        if ($state.StalePid -ne $worker.Id -or -not $state.StaleUtc) {
-            $state.StalePid = $worker.Id
-            $state.StaleUtc = $now.ToString('o')
+    $heartbeat=Read-CmccRuntime $heartPath
+    $pidValue=$heartbeat.Pid -as [int]
+    $ticks=$heartbeat.StartUtcTicks -as [long]
+    $age=Get-CmccHeartbeatAge $heartbeat $now
+    $process=if ($pidValue -gt 0) { Get-Process -Id $pidValue -ErrorAction SilentlyContinue }
+    if ($process -and $ticks -eq $process.StartTime.ToUniversalTime().Ticks -and -not $heartbeat.ObserveOnly -and
+        $age -ge -3 -and $age -le $config.HeartbeatSec) {
+        $status.State='Healthy'; $status.Worker=$pidValue
+        if ($state.SuspectTicks -or ($state.Attempts -and ($now-$process.StartTime.ToUniversalTime()).TotalSeconds -ge 120)) {
+            $state.SuspectTicks=0L; $state.SuspectUtc=''
+            if (($now-$process.StartTime.ToUniversalTime()).TotalSeconds -ge 120) {$state.Attempts=0; $state.RetryUtc=''}
             Write-CmccRuntime $statePath $state
-            Write-CmccLog $runtime 'watchdog' 'HeartbeatLate' @{ WorkerPid = $worker.Id }
+        }
+        return
+    }
+
+    # Discover the exact command line when the heartbeat is missing, corrupt or belongs to a reused PID.
+    $candidates=@(Get-CmccWorkerIdentity)
+    if ($candidates.Count -gt 1) { $status.State='Ambiguous'; return }
+    if ($candidates.Count -eq 1) {
+        $candidate=$candidates[0]
+        $worker=Get-Process -Id $candidate.ProcessId -ErrorAction SilentlyContinue
+        if (-not $worker -or [math]::Abs(($worker.StartTime-$candidate.CreationDate).TotalMilliseconds) -ge 1) { $status.State='IdentityChanged'; return }
+        $workerStart=$worker.StartTime.ToUniversalTime()
+        $status.Worker=$worker.Id
+        $recentWake=Get-WinEvent -FilterHashtable @{LogName='System';ProviderName='Microsoft-Windows-Power-Troubleshooter';Id=1;StartTime=(Get-Date).AddSeconds(-75)} -MaxEvents 1 -ErrorAction SilentlyContinue
+        if ($recentWake -or ($now-$workerStart).TotalSeconds -lt 30 -or $age -lt -3) {
+            $status.State='Grace'
+            if ($state.SuspectTicks) {$state.SuspectTicks=0L; $state.SuspectUtc=''; Write-CmccRuntime $statePath $state}
             return
         }
-        if (($now - ([datetime]$state.StaleUtc).ToUniversalTime()).TotalSeconds -lt 20) { return }
-
-        $identity = Get-CimInstance Win32_Process -Filter ('ProcessId = {0}' -f $worker.Id) -OperationTimeoutSec 4
-        $expected = '(?i)(?:^|\s)-File\s+(?:"{0}"|{0})(?:\s|$)' -f [regex]::Escape($daemon)
-        $latest = Read-CmccRuntime (Join-Path $runtime 'heartbeat.json')
-        if (-not $identity -or $identity.Name -ne 'powershell.exe' -or $identity.CommandLine -notmatch $expected -or
-            $latest.Pid -ne $worker.Id -or $latest.StartUtcTicks -ne $heartbeat.StartUtcTicks -or
-            $latest.AtUtc -ne $heartbeat.AtUtc) { return }
-        $worker.Kill()
-        if (-not $worker.WaitForExit(2500)) { throw [TimeoutException]::new('Worker stop timeout') }
-        Write-CmccLog $runtime 'watchdog' 'StoppedUnresponsiveWorker' @{ WorkerPid = $worker.Id }
-        $state.RetryUtc = ''
-    } elseif ($heartbeatPid -and $heartbeatAt -and $heartbeatPid -ne $state.MissingPid -and
-        ($now - $heartbeatAt.ToUniversalTime()).TotalSeconds -le (2 * $config.WatchdogSec + $config.HeartbeatSec)) {
-        $state.MissingPid = $heartbeatPid
-        Write-CmccRuntime $statePath $state
-        $planned = Read-CmccRuntime (Join-Path $runtime 'maintenance-stop.json')
-        $plannedAt = $planned.AtUtc -as [datetime]
-        if ($planned.Pid -eq $heartbeatPid -and $plannedAt -and [math]::Abs(($now-$plannedAt.ToUniversalTime()).TotalSeconds) -lt 300 -and
-            $planned.Kind -in @('Upgrade','Rollback','Acceptance')) {
-            Write-CmccLog $runtime 'watchdog' 'WorkerPlannedExit' @{ WorkerPid=$heartbeatPid; Reason=$planned.Kind }
-        } else {
-            $lastBoot = $null
-            try { $lastBoot = (Get-CimInstance -ClassName Win32_OperatingSystem -OperationTimeoutSec 4).LastBootUpTime }
-            catch { }
-            if ($lastBoot -and $heartbeatAt.ToUniversalTime() -lt $lastBoot.ToUniversalTime()) {
-                Write-CmccLog $runtime 'watchdog' 'WorkerAfterBoot' @{ WorkerPid=$heartbeatPid }
-            } else {
-            Write-CmccLog $runtime 'watchdog' 'WorkerExited' @{ WorkerPid=$heartbeatPid }
-            }
+        $status.State='Late'
+        $suspectAt=$state.SuspectUtc -as [datetime]
+        if ($workerStart.Ticks -ne $state.SuspectTicks -or -not $suspectAt) {
+            $state.SuspectTicks=$workerStart.Ticks; $state.SuspectUtc=$now.ToString('o')
+            Write-CmccRuntime $statePath $state
+            Write-CmccLog $runtime 'watchdog' 'HeartbeatLate' @{ WorkerPid=$worker.Id; HeartbeatValid=($null -ne $ticks) }
+            return
         }
+        if (($now-$suspectAt.ToUniversalTime()).TotalSeconds -lt 20) { return }
+        $latest=Read-CmccRuntime $heartPath
+        $latestAge=Get-CmccHeartbeatAge $latest ([datetime]::UtcNow)
+        if ($latest.Pid -eq $worker.Id -and $latest.StartUtcTicks -eq $workerStart.Ticks -and $latestAge -ge -3 -and $latestAge -le $config.HeartbeatSec) { $status.State='Healthy'; return }
+        $verified=Get-CimInstance Win32_Process -Filter ('ProcessId={0}' -f $worker.Id) -OperationTimeoutSec 4
+        if (-not $verified -or $verified.CommandLine -notmatch $expected -or
+            [math]::Abs(($verified.CreationDate-$worker.StartTime).TotalMilliseconds) -ge 1) { return }
+        Stop-Process -InputObject $worker -ErrorAction Stop
+        if (-not $worker.WaitForExit(3000)) { throw [TimeoutException]::new('Worker stop timeout') }
+        Write-CmccLog $runtime 'watchdog' 'StoppedUnresponsiveWorker' @{ WorkerPid=$worker.Id }
+        $state.RetryUtc=''
+    } elseif ($ticks -and $ticks -ne $state.MissingTicks) {
+        $state.MissingTicks=$ticks
+        $planned=Read-CmccRuntime (Join-Path $runtime 'maintenance-stop.json')
+        $at=$planned.AtUtc -as [datetime]
+        $boot=(Get-CimInstance Win32_OperatingSystem -OperationTimeoutSec 4 -ErrorAction SilentlyContinue).LastBootUpTime
+        $event=if ($planned.Pid -eq $pidValue -and $at -and [math]::Abs(($now-$at.ToUniversalTime()).TotalSeconds) -lt 300) {'WorkerPlannedExit'}
+            elseif ($boot -and $ticks -lt $boot.ToUniversalTime().Ticks) {'WorkerAfterBoot'} else {'WorkerExited'}
+        Write-CmccLog $runtime 'watchdog' $event @{ WorkerPid=$pidValue }
+        Write-CmccRuntime $statePath $state
     }
-    if ($state.RetryUtc -and $now -lt ([datetime]$state.RetryUtc).ToUniversalTime() -and -not $OnEnable) { return }
-    $state.StalePid = 0
-    $state.StaleUtc = ''
-    $delays = @(20, 60, 120, 300)
-    $index = [Math]::Min([int]$state.Attempts, $delays.Count - 1)
-    $state.Attempts = $index + 1
-    $state.RetryUtc = $now.AddSeconds($delays[$index]).ToString('o')
-    Write-CmccRuntime $statePath $state
 
-    $psExe = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
-    $arguments = '-NoLogo -NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -WindowStyle Hidden -File "{0}"' -f $daemon
-    $child = Start-Process -FilePath $psExe -ArgumentList $arguments -WindowStyle Hidden -PassThru
-    Write-CmccLog $runtime 'watchdog' 'WorkerLaunch' @{ WorkerPid = $child.Id; Attempt = $state.Attempts }
+    $retry=$state.RetryUtc -as [datetime]
+    if ($retry -and $now -lt $retry.ToUniversalTime() -and ($retry.ToUniversalTime()-$now).TotalSeconds -le 300) {
+        $status.State='Backoff'; return
+    }
+    $state.SuspectTicks=0L; $state.SuspectUtc=''
+    $delays=@(20,60,120,300)
+    $index=[math]::Min($state.Attempts,$delays.Count-1)
+    $state.Attempts=$index+1
+    $state.RetryUtc=$now.AddSeconds($delays[$index]).ToString('o')
+    Write-CmccRuntime $statePath $state
+    $legacy=Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+    $arguments='-NoLogo -NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -WindowStyle Hidden -File "{0}" -DataRoot "{1}"' -f $daemon,$DataRoot
+    $child=Start-Process -FilePath $legacy -ArgumentList $arguments -WindowStyle Hidden -PassThru
+    $status.State='Launching'; $status.Worker=$child.Id
+    Write-CmccLog $runtime 'watchdog' 'WorkerLaunch' @{ WorkerPid=$child.Id; Attempt=$state.Attempts }
 } catch {
-    if ($guard) { Write-CmccLog $runtime 'watchdog' 'WatchdogFailed' @{ ErrorType = $_.Exception.GetType().Name } }
+    $status.State='Failed'
+    if ($guard) {Write-CmccLog $runtime 'watchdog' 'WatchdogFailed' @{ ErrorType=$_.Exception.GetType().Name }}
     exit 1
 } finally {
-    if ($guard) { $guard.Dispose() }
+    if ($guard) {
+        try { Write-CmccRuntime (Join-Path $runtime 'watchdog-status.json') $status } finally { $guard.Dispose() }
+    }
 }

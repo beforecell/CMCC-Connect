@@ -4,18 +4,21 @@ $script:cmccSchema = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'settings
 function New-CmccConfig {
     $values = @{ Version = [int]$script:cmccSchema.Version }
     foreach ($field in $script:cmccSchema.Fields) { $values[$field.Key] = $field.Default }
+    $values.Revision = [guid]::NewGuid().ToString('N')
     $values
 }
 
 function Test-CmccConfig {
     param($Value)
-    if (-not $Value -or $Value.Version -isnot [int] -or $Value.Version -ne $script:cmccSchema.Version) { return $false }
+    if (-not $Value -or ($Value.Version -isnot [int] -and $Value.Version -isnot [long]) -or $Value.Version -ne $script:cmccSchema.Version) { return $false }
     foreach ($field in $script:cmccSchema.Fields) {
         $entry = $Value.($field.Key)
         if ($field.Default -is [bool]) {
             if ($entry -isnot [bool]) { return $false }
-        } elseif ($field.Default -is [int]) {
-            if ($entry -isnot [int] -or $entry -lt $field.Min -or $entry -gt $field.Max -or ($entry - $field.Min) % $field.Step) { return $false }
+        } elseif ($field.Default -is [int] -or $field.Default -is [long]) {
+            if (($entry -isnot [int] -and $entry -isnot [long]) -or $entry -lt $field.Min -or $entry -gt $field.Max -or ($entry - $field.Min) % $field.Step) { return $false }
+        } elseif ($field.Key -eq 'Revision') {
+            if ($entry -isnot [string] -or $entry -notmatch '^[a-f0-9]{32}$') { return $false }
         } elseif ($entry -isnot [string] -or ($entry -and ($entry -notmatch '^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,7})?Z$' -or -not ($entry -as [datetime])))) {
             return $false
         }
@@ -23,49 +26,87 @@ function Test-CmccConfig {
     $true
 }
 
+function Read-CmccConfigFile {
+    param([string]$Path)
+    if ([IO.File]::Exists($Path) -and ([IO.FileInfo]::new($Path)).Length -le 16384) { Read-CmccRuntime $Path }
+}
+
+function Convert-CmccConfigV1 {
+    param($Value, [string]$Directory)
+    if ($Value.Version -ne 1) { return }
+    $updated = New-CmccConfig
+    foreach ($field in $script:cmccSchema.Fields) {
+        if ($field.Key -in @('Revision','Monitoring','Unattended')) { continue }
+        if (-not $Value.PSObject.Properties[$field.Key]) { return }
+        $updated[$field.Key] = $Value.($field.Key)
+    }
+    # The old marker participated in the effective setting. Preserve either kind of explicit disable.
+    if (-not [IO.File]::Exists((Join-Path $Directory 'service.enabled'))) { $updated.AutoRecover = $false }
+    $candidate = [pscustomobject]$updated
+    if (Test-CmccConfig $candidate) { $candidate }
+}
+
 function Read-CmccConfig {
     param([string]$Directory, [switch]$Repair)
     $current = Join-Path $Directory 'config.json'
     $good = Join-Path $Directory 'config.good.json'
-    $value = if ([IO.File]::Exists($current) -and ([IO.FileInfo]::new($current)).Length -le 16384) { Read-CmccRuntime $current }
-    if (Test-CmccConfig $value) {
-        $state = 'Current'
-    } else {
-        $value = if ([IO.File]::Exists($good) -and ([IO.FileInfo]::new($good)).Length -le 16384) { Read-CmccRuntime $good }
-        if (Test-CmccConfig $value) {
-            $state = 'Recovered'
-        } else {
-            $state = if ([IO.File]::Exists($current) -or [IO.File]::Exists($good)) { 'InvalidSafeDefaults' } else { 'Defaults' }
-            $value = [pscustomobject](New-CmccConfig)
-            if ($state -eq 'InvalidSafeDefaults') { $value.AutoRecover = $false; $value.MaintainBypass = $false }
-        }
-    }
+    $guard = $null
     if ($Repair) {
-        try {
-            $guard = [IO.File]::Open((Join-Path $Directory 'config.lock'), 'OpenOrCreate', 'ReadWrite', 'None')
-        } catch [IO.IOException] { $guard = $null }
-        if ($guard) {
-            try {
-                $original = if ([IO.File]::Exists($current) -and ([IO.FileInfo]::new($current)).Length -le 16384) { Read-CmccRuntime $current }
-                if (Test-CmccConfig $original) {
-                    $value = $original
-                    if ((($value | ConvertTo-Json -Compress)) -ne ((Read-CmccRuntime $good | ConvertTo-Json -Compress))) {
-                        Write-CmccRuntime $good $value
-                    }
-                } elseif ($state -in @('Defaults','Recovered','InvalidSafeDefaults')) {
-                    Write-CmccRuntime $current $value
-                    Write-CmccRuntime $good $value
-                }
-            } finally { $guard.Dispose() }
-        }
+        try { $guard = [IO.File]::Open((Join-Path $Directory 'config.lock'), 'OpenOrCreate', 'ReadWrite', 'None') }
+        catch [IO.IOException] {}
     }
-    [pscustomobject]@{ Value = $value; State = $state }
+    try {
+        $original = Read-CmccConfigFile $current
+        $backup = Read-CmccConfigFile $good
+        $state = 'Current'
+        $value = $original
+        if (-not (Test-CmccConfig $value)) {
+            $value = Convert-CmccConfigV1 $original $Directory
+            $state = 'Migrated'
+            if (-not $value) {
+                $state = 'Recovered'
+                $value = if (Test-CmccConfig $backup) { $backup } else { Convert-CmccConfigV1 $backup $Directory }
+            }
+            if (-not $value) {
+                $state = if ([IO.File]::Exists($current) -or [IO.File]::Exists($good)) { 'InvalidSafeDefaults' } else { 'Defaults' }
+                $value = [pscustomobject](New-CmccConfig)
+                if ($state -eq 'InvalidSafeDefaults') { $value.AutoRecover = $false; $value.MaintainBypass = $false }
+            }
+        }
+        if ($guard) {
+            if ($state -ne 'Current') { Write-CmccRuntime $current $value }
+            if (-not (Test-CmccConfig $backup) -or $backup.Revision -ne $value.Revision) { Write-CmccRuntime $good $value }
+        }
+        [pscustomobject]@{ Value=$value; State=$state; Accepted=[bool]$guard -or $state -eq 'Current' }
+    } finally { if ($guard) { $guard.Dispose() } }
+}
+
+function Get-CmccOperatingMode {
+    param($Config, [datetime]$Now = [datetime]::UtcNow)
+    if (-not $Config.Monitoring) { return 'Stopped' }
+    if (-not $Config.AutoRecover) { return 'MonitorOnly' }
+    $pause = $Config.PauseUntilUtc -as [datetime]
+    if ($pause -and $Now -lt $pause.ToUniversalTime()) { return 'Paused' }
+    'Automatic'
 }
 
 function Test-CmccAutoRecover {
-    param($Config, [string]$SwitchFile, [datetime]$Now = [datetime]::UtcNow)
-    $pause = $Config.PauseUntilUtc -as [datetime]
-    $Config.AutoRecover -and [IO.File]::Exists($SwitchFile) -and (-not $pause -or $Now -ge $pause.ToUniversalTime())
+    param($Config, [datetime]$Now = [datetime]::UtcNow)
+    (Get-CmccOperatingMode $Config $Now) -eq 'Automatic'
+}
+
+function Set-CmccRecoveryEnabled {
+    param([string]$Directory, [Nullable[bool]]$Enabled)
+    $path = Join-Path $Directory 'config.json'
+    $guard = [IO.File]::Open((Join-Path $Directory 'config.lock'),'OpenOrCreate','ReadWrite','None')
+    try {
+        $value = (Read-CmccConfig $Directory).Value
+        $value.AutoRecover = if ($null -eq $Enabled) { -not $value.AutoRecover } else { [bool]$Enabled }
+        $value.Revision = [guid]::NewGuid().ToString('N')
+        Write-CmccRuntime $path $value
+        Write-CmccRuntime (Join-Path $Directory 'config.good.json') $value
+        $value
+    } finally { $guard.Dispose() }
 }
 
 function Read-CmccProxyState {
@@ -134,7 +175,9 @@ function Get-CmccSample {
     }
     $latencyTarget = if ($null -ne $latency) { ($hits | Where-Object { $_.Verified -and $_.FirstByte -eq $latency } | Select-Object -First 1).Target }
     [pscustomobject]@{
-        At = $Now.ToString('o'); Every = $Interval; Pid = $PID; Source = $Dataset
+        At=$Now.ToString('o'); Every=$Interval; Pid=$PID; Source=$Dataset; Version='1.0.1'
+        ClockMs = [math]::Floor([Diagnostics.Stopwatch]::GetTimestamp() * 1000.0 / [Diagnostics.Stopwatch]::Frequency)
+        Threads = $Process.Threads.Count
         State = $Observation.State; Link = $Link.State; Detail = $Link.Detail
         Signal = $Link.Wlan.Signal; Latency = $latency; LatencyTarget = $latencyTarget; Jitter = $jitter
         Hit = @($hits | Where-Object Verified).Count; Total = $hits.Count
@@ -151,6 +194,7 @@ function Get-CmccLinkDetail {
     try { if ($card) { $ip = $card.GetIPProperties() } } catch { $ip = $null }
     [ordered]@{
         Name = $Link.Name; Ssid = $Link.Wlan.Ssid; Model = $(if ($card) { $card.Description })
+        AdapterId = [string]$script:cmccAdapterGuid
         Band = $Link.Wlan.Band; Channel = $Link.Wlan.Channel; Signal = $Link.Wlan.Signal
         NegotiatedDown = $Link.Wlan.NegotiatedDown; NegotiatedUp = $Link.Wlan.NegotiatedUp
         IPv4 = @($ip.UnicastAddresses | Where-Object { $_.Address.AddressFamily -eq 'InterNetwork' } | ForEach-Object { $_.Address.ToString() })
@@ -158,6 +202,33 @@ function Get-CmccLinkDetail {
         Gateways = @($ip.GatewayAddresses | ForEach-Object { $_.Address.ToString() })
         Dns = @($ip.DnsAddresses | ForEach-Object { $_.ToString() })
     }
+}
+
+function Get-CmccPortalLedger {
+    param([string]$Path)
+    $saved = Read-CmccRuntime $Path
+    if ($saved -and $saved.Mode -in @('Retry','Interactive','Exhausted') -and ($saved.Attempts -as [int]) -in 1..4) { return $saved }
+    [pscustomobject]@{ Mode='Retry'; Attempts=0; NextUtc=''; Last=''; UpdatedAt='' }
+}
+
+function Test-CmccPortalDue {
+    param($Ledger,[datetime]$Now)
+    $next = $Ledger.NextUtc -as [datetime]
+    $Ledger.Mode -eq 'Retry' -and (-not $next -or $Now -ge $next.ToUniversalTime())
+}
+
+function Start-CmccPortalAttempt {
+    param([string]$Path,$Ledger,[datetime]$Now)
+    if (-not (Test-CmccPortalDue $Ledger $Now)) { return $false }
+    $delays = @(45,120,300,900)
+    if ($Ledger.Attempts -ge $delays.Count) { return $false }
+    $Ledger.NextUtc = $Now.AddSeconds($delays[$Ledger.Attempts]).ToString('o')
+    $Ledger.Attempts++
+    if ($Ledger.Attempts -eq $delays.Count) { $Ledger.Mode = 'Exhausted' }
+    $Ledger.Last = 'Started'
+    $Ledger.UpdatedAt = $Now.ToString('o')
+    Write-CmccRuntime $Path $Ledger
+    $true
 }
 
 function Add-CmccSample {
