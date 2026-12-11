@@ -47,6 +47,9 @@ try {
     $checks.SampleFromWorker = $snapshot.Sample.Pid -eq $worker.Id
     $checks.InitialPublicState = $snapshot.Sample.State
     $checks.InitialLinkState = $snapshot.Sample.Link
+    $checks.RayLinkObservation = $snapshot.Ray.State
+    $checks.OperatingSystemBuild = (Get-CimInstance Win32_OperatingSystem).BuildNumber
+    $checks.UiCulture = (Get-UICulture).Name
     $config = Get-Content -LiteralPath (Join-Path $location 'Data\config.json') -Raw -Encoding UTF8 | ConvertFrom-Json
     $checks.SafeOfflineDefaults = $config.Monitoring -and -not ($config.AutoRecover -or $config.Unattended -or $config.MaintainBypass -or $config.BackgroundAtLogon -or $config.GuiAtLogon)
     $identity = Get-Content -LiteralPath (Join-Path $location 'Data\portable.instance') -Raw

@@ -5,12 +5,18 @@ on:
     branches: [main, 'release/**']
     tags: ['v*']
   workflow_dispatch:
+    inputs:
+      verify_release:
+        description: Existing release tag to verify by downloading the public package
+        type: string
+        required: false
 
 permissions:
   contents: read
 
 jobs:
   windows:
+    if: github.event_name != 'workflow_dispatch' || inputs.verify_release == ''
     runs-on: windows-2022
     timeout-minutes: 15
     steps:
@@ -66,3 +72,36 @@ jobs:
           if ((Get-FileHash $zip.FullName).Hash -ne $expected) { throw 'Artifact hash mismatch' }
           gh release create $env:GITHUB_REF_NAME $zip.FullName $sha --verify-tag --title "CMCC Connect $env:GITHUB_REF_NAME" --notes-file Docs/Portable.md --generate-notes
           exit $LASTEXITCODE
+
+  download-check:
+    if: always() && ((github.event_name == 'workflow_dispatch' && inputs.verify_release != '') || needs.release.result == 'success')
+    needs: [release]
+    runs-on: windows-2022
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Download and verify public release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG_OVERRIDE: ${{ inputs.verify_release }}
+        run: |
+          $tag = if ($env:TAG_OVERRIDE) { $env:TAG_OVERRIDE } else { $env:GITHUB_REF_NAME }
+          if ($tag -notmatch '^v[0-9]+\.[0-9]+\.[0-9]+$') { throw 'Expected a stable release tag' }
+          $name = "CMCC-Connect-$tag-win-x64-portable.zip"
+          gh release download $tag --repo $env:GITHUB_REPOSITORY --dir verification --pattern "$name*"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $zip = Join-Path verification $name
+          $expected = ((Get-Content "$zip.sha256" -Raw) -split '\s+')[0]
+          if ((Get-FileHash $zip).Hash -ne $expected) { throw 'Public archive hash mismatch' }
+          python Scripts/Test-Publish.py --zip $zip
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          & powershell.exe -NoProfile -NonInteractive -STA -File Tests/Test-Portable.ps1 -Zip $zip -WorkDirectory $env:RUNNER_TEMP -ResultPath verification/public-download-test.json
+          exit $LASTEXITCODE
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: public-download-test
+          path: verification/public-download-test.json
+          if-no-files-found: error
