@@ -22,8 +22,8 @@ using Draw = System.Drawing;
 
 [assembly: AssemblyTitle("CMCC Connect")]
 [assembly: AssemblyProduct("CMCC Connect")]
-[assembly: AssemblyVersion("1.0.2.0")]
-[assembly: AssemblyFileVersion("1.0.2.0")]
+[assembly: AssemblyVersion("1.0.3.0")]
+[assembly: AssemblyFileVersion("1.0.3.0")]
 
 namespace CmccConnect
 {
@@ -257,7 +257,10 @@ namespace CmccConnect
             TrayItem(menu, "退出图形界面", ExitGui);
             tray = new Forms.NotifyIcon { Icon=icons["Backend"], Visible=config.Flag("Tray"), Text="CMCC Connect", ContextMenuStrip=menu };
             ThemeTray(menu);
-            tray.DoubleClick += delegate { Dispatcher.BeginInvoke(new Action(Bring)); };
+            tray.MouseClick += delegate(object sender, Forms.MouseEventArgs e)
+            {
+                if (e.Button == Forms.MouseButtons.Left) Dispatcher.BeginInvoke(new Action(Bring));
+            };
             tray.BalloonTipClicked += delegate { Dispatcher.BeginInvoke(new Action(OpenFaults)); };
         }
         [System.Runtime.InteropServices.DllImport("user32.dll")] private static extern bool DestroyIcon(IntPtr handle);

@@ -44,7 +44,7 @@ try {
     $current=Read-CmccRuntime $cfg
     $previous=Join-Path $root 'Rollback\previous'
     $checks=[ordered]@{
-        FreshInstall=($fresh.Version -eq '1.0.2' -and $fresh.Pid -gt 0)
+        FreshInstall=($fresh.Version -eq '1.0.3' -and $fresh.Pid -gt 0)
         FreshReadOnlyOnline=($fresh.Internet -eq 'Online')
         RepairReplacedWorker=($repaired.Pid -ne $fresh.Pid)
         SharedGateContentionHandled=$leaseHandled
