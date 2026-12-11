@@ -19,6 +19,8 @@ Windows 11 校园网客户端。WPF 界面和 PowerShell 5.1 监测进程独立�
 - 设置可调整系统主题、自定义强调色、侧栏、密度、动画、托盘和速率单位。外观配置独立存储，后台仍使用原有配置协议。
 - 使用 .NET Framework WPF、Windows DWM 和系统图标字体。发行包没有第三方界面运行依赖或第三方界面代码。实际运行截图留在本地验收记录中。
 
+校园网要求认证时，可参考 [极速网络与 Windows 代理直连](Docs/CMCC-EDU-代理直连.md)。
+
 ## 构建和回归
 
 在 Windows 11 x64 上运行 `Scripts\Build.ps1`。使用系统 .NET Framework 编译器、WPF 和系统 curl，构建无需外部 NuGet 依赖。
@@ -27,6 +29,8 @@ Windows 11 校园网客户端。WPF 界面和 PowerShell 5.1 监测进程独立�
 .\Scripts\Build.ps1
 .\Scripts\Install.ps1 -ValidateOnly
 .\Tests\Test-CmccCore.ps1 -ModulePath .\Backend\Cmcc-Network.ps1
+# 托盘事件回归需在 Windows PowerShell 5.1 的 STA 会话执行。
+.\Tests\Test-TrayClick.ps1 -Client ".\build\CMCC Connect.exe" -WorkDirectory $env:TEMP -ResultPath (Join-Path $env:TEMP "cmcc-tray-check.json")
 ```
 
 `Tests` 中的独立安装、配置、Watchdog 与后台测试应写入独立的工作目录。检查发布内容需要 Python 3。维护流程和私有数据边界见 `AGENTS.md` 与 `SECURITY.md`。

@@ -1,0 +1,3 @@
+DOMAIN-SUFFIX,jsyd139.com,DIRECT
+DOMAIN-SUFFIX,msftconnecttest.com,DIRECT
+DOMAIN-SUFFIX,msftncsi.com,DIRECT
