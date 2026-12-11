@@ -20,60 +20,48 @@ namespace CmccConnect
             return new TextBlock
             {
                 Text=text, FontSize=size, Foreground=color, TextWrapping=TextWrapping.Wrap,
-                FontWeight=bold ? FontWeights.SemiBold : FontWeights.Normal, LineHeight=Math.Ceiling(size*1.49)
+                FontWeight=bold ? FontWeights.SemiBold : FontWeights.Normal, LineHeight=Math.Ceiling(size*1.29)
             };
         }
         private Button Button(string text, Action action, bool primary = false)
         {
-            var button=new Button { Content=text, FontSize=13, Padding=new Thickness(14,8,14,8), MinHeight=34,
-                Background=primary ? Accent : CardBg, Foreground=primary ? Color(dark ? "#092D2A" : "#FFFFFF") : TextBrush,
-                BorderBrush=primary ? Accent : Outline, BorderThickness=new Thickness(1),
-                Cursor=System.Windows.Input.Cursors.Hand, Margin=new Thickness(0,0,8,6) };
+            var button=new Button { Content=text, Style=(Style)controls["Action"], FontSize=13,
+                Foreground=primary?onAccent:TextBrush, Background=primary?Accent:CardBg,
+                BorderBrush=primary?Accent:Outline, Margin=new Thickness(0,0,6,5) };
             AutomationProperties.SetName(button,text);
-            var shape=new FrameworkElementFactory(typeof(Border));
-            shape.SetValue(Border.CornerRadiusProperty,new CornerRadius(7));
-            shape.SetValue(Border.BackgroundProperty,new TemplateBindingExtension(Control.BackgroundProperty));
-            shape.SetValue(Border.BorderBrushProperty,new TemplateBindingExtension(Control.BorderBrushProperty));
-            shape.SetValue(Border.BorderThicknessProperty,new TemplateBindingExtension(Control.BorderThicknessProperty));
-            var content=new FrameworkElementFactory(typeof(ContentPresenter));
-            content.SetValue(FrameworkElement.MarginProperty,new TemplateBindingExtension(Control.PaddingProperty));
-            content.SetValue(FrameworkElement.HorizontalAlignmentProperty,new TemplateBindingExtension(Control.HorizontalContentAlignmentProperty));
-            content.SetValue(FrameworkElement.VerticalAlignmentProperty,VerticalAlignment.Center);
-            shape.AppendChild(content);
-            var template=new ControlTemplate(typeof(Button)) { VisualTree=shape };
-            var hover=new Trigger { Property=UIElement.IsMouseOverProperty, Value=true };
-            hover.Setters.Add(new Setter(UIElement.OpacityProperty,0.8d)); template.Triggers.Add(hover);
-            var focus=new Trigger { Property=UIElement.IsKeyboardFocusedProperty,Value=true };
-            focus.Setters.Add(new Setter(Control.BorderBrushProperty,Accent)); template.Triggers.Add(focus);
-            button.Template=template;
             button.Click+=delegate { action(); };
             return button;
         }
         private void TitleLine(string title, string description)
         {
-            page.Children.Add(Label(title,29,TextBrush,true));
+            page.Children.Add(Label(title,27,TextBrush,true));
             var sub=Label(description,13,Muted);
-            sub.Margin=new Thickness(0,3,0,20); page.Children.Add(sub);
+            sub.Margin=new Thickness(0,3,0,14); page.Children.Add(sub);
         }
         private void Section(string title)
         {
-            var text=Label(title,17,TextBrush,true);
-            text.Margin=new Thickness(0,10,0,9); page.Children.Add(text);
+            var text=Label(title,15,TextBrush,true);
+            text.Margin=new Thickness(0,7,0,6); page.Children.Add(text);
         }
-        private Border Box(UIElement child, double padding = 16, Brush background = null)
+        private Border Box(UIElement child, double padding = 12, Brush background = null)
         {
             return new Border { Child=child, Background=background ?? CardBg, BorderBrush=Outline, BorderThickness=new Thickness(1),
-                CornerRadius=new CornerRadius(12), Padding=new Thickness(padding), Margin=new Thickness(0,0,0,12) };
+                CornerRadius=new CornerRadius(7), Padding=new Thickness(padding), Margin=new Thickness(0,0,0,7) };
         }
-        private Grid Columns(params UIElement[] children)
+        private UniformGrid Columns(params UIElement[] children)
         {
-            var grid=new Grid();
-            for(int i=0;i<children.Length;i++)
+            var grid=new UniformGrid { Columns=children.Length==6?3:children.Length, Margin=new Thickness(-3,0,-3,0) };
+            foreach(var child in children)
             {
-                if(i>0)grid.ColumnDefinitions.Add(new ColumnDefinition { Width=new GridLength(12) });
-                grid.ColumnDefinitions.Add(new ColumnDefinition());
-                Grid.SetColumn(children[i],i*2);grid.Children.Add(children[i]);
+                var wrap=new Border { Child=child, Padding=new Thickness(3,0,3,0) };
+                grid.Children.Add(wrap);
             }
+            grid.SizeChanged+=delegate
+            {
+                int maximum=children.Length==6?3:children.Length;
+                int count=Math.Max(1,Math.Min(maximum,(int)(grid.ActualWidth/(children.Length==2?248:155))));
+                if(grid.Columns!=count)grid.Columns=count;
+            };
             return grid;
         }
         private TextBlock Metric(string key, string value = "—", double size = 21)
@@ -84,18 +72,18 @@ namespace CmccConnect
         {
             var panel=new StackPanel();
             panel.Children.Add(Label(title,12,Muted));
-            var value=Metric(key,"—",21); value.Margin=new Thickness(0,3,0,2); panel.Children.Add(value);
+            var value=Metric(key,"—",20); value.Margin=new Thickness(0,2,0,1); panel.Children.Add(value);
             if (hint != null)
             {
                 var supporting=Label(hint,11,Muted);
                 panel.Children.Add(supporting);
                 if(key=="rate24")fields["overviewCoverage"]=supporting;
             }
-            return Box(panel,14);
+            return Box(panel,Compact?8:11);
         }
         private Grid PairRow(string label, UIElement value)
         {
-            var row=new Grid { Margin=new Thickness(0,4,0,4) };
+            var row=new Grid { Margin=new Thickness(0,3,0,3) };
             row.ColumnDefinitions.Add(new ColumnDefinition { Width=new GridLength(0.43,GridUnitType.Star) });
             row.ColumnDefinitions.Add(new ColumnDefinition { Width=new GridLength(0.57,GridUnitType.Star) });
             row.Children.Add(Label(label,12,Muted)); Grid.SetColumn(value,1); row.Children.Add(value);
@@ -125,30 +113,42 @@ namespace CmccConnect
         }
         private void Overview()
         {
-            TitleLine("网络总览","查看校园网、公网和远控各自的当前状态。");
+            TitleLine("网络总览","校园网、公网和远控的实时状态");
             var hero=new StackPanel();
-            var header=new Grid(); header.ColumnDefinitions.Add(new ColumnDefinition()); header.ColumnDefinitions.Add(new ColumnDefinition { Width=GridLength.Auto });
-            var network=Metric("network","读取无线连接…",15); header.Children.Add(network);
-            overviewHealth=Label("后台读取中",12,Accent,true);
-            var badge=new Border { Child=overviewHealth, Background=Tint, CornerRadius=new CornerRadius(7), Padding=new Thickness(10,5,10,5) };
+            var header=new Grid();
+            header.ColumnDefinitions.Add(new ColumnDefinition());
+            header.ColumnDefinitions.Add(new ColumnDefinition { Width=GridLength.Auto });
+            var connection=new StackPanel();
+            connection.Children.Add(Metric("network","正在读取 WLAN",13));
+            var internet=Metric("internet","正在读取",24);
+            internet.Margin=new Thickness(0,3,0,0);connection.Children.Add(internet);
+            header.Children.Add(connection);
+            overviewHealth=Label("后台读取中",11,Accent,true);
+            overviewHealth.MaxWidth=134;
+            var badge=new Border { Child=overviewHealth, Background=Tint, CornerRadius=new CornerRadius(5),
+                Padding=new Thickness(7,4,7,4),VerticalAlignment=VerticalAlignment.Top,Margin=new Thickness(7,0,0,0) };
             Grid.SetColumn(badge,1); header.Children.Add(badge); hero.Children.Add(header);
-            var link=Metric("internet","正在读取",29); link.Margin=new Thickness(0,8,0,2); hero.Children.Add(link);
-            hero.Children.Add(Metric("auth","正在确认认证状态",13));
-            var updated=Metric("updated","—",11); updated.Foreground=Muted; updated.Margin=new Thickness(0,8,0,0); hero.Children.Add(updated);
-            page.Children.Add(Box(hero,20,Tint));
-            page.Children.Add(Actions(Button("立即检测",CheckNow,true),Button("打开校园网认证",OpenPortal),
-                Button("暂停 / 恢复保活",Pause),Button("查看最新故障",OpenFaults)));
+            var bottom=new WrapPanel { Margin=new Thickness(0,6,0,0) };
+            var auth=Metric("auth","认证状态未知",12);auth.FontWeight=FontWeights.Normal;auth.Margin=new Thickness(0,0,14,0);
+            var updated=Metric("updated","—",11);updated.Foreground=Muted;updated.FontWeight=FontWeights.Normal;
+            bottom.Children.Add(auth);bottom.Children.Add(updated);hero.Children.Add(bottom);
+            hero.Children.Add(Metric("operation","未知",12));
+            page.Children.Add(Box(hero,Compact?11:14));
+            detectButton=Button("立即检测",CheckNow,true);
+            portalButton=Button("打开校园网认证",OpenPortal);
+            pauseButton=Button("暂停 / 恢复保活",Pause);
+            page.Children.Add(Actions(detectButton,portalButton,pauseButton,Button("查看最新故障",OpenFaults)));
             Section("连接指标");
-            page.Children.Add(Columns(Tile("signal","Wi-Fi 信号"),Tile("latency","HTTP 探测延迟","公网探测首字节"),Tile("continuous","本次连续在线","按有效生产采样")));
-            page.Children.Add(Columns(Tile("down","下载速率","网卡流量"),Tile("up","上传速率","网卡流量"),Tile("rate24","近 24 小时在线率","仅计入已判定时段")));
+            page.Children.Add(Columns(Tile("signal","Wi-Fi 信号"),Tile("latency","HTTP 探测延迟"),Tile("continuous","本次连续在线"),
+                Tile("down","下载速率"),Tile("up","上传速率"),Tile("rate24","近 24 小时在线率","按已判定时段统计")));
             Section("恢复与远控");
-            page.Children.Add(Columns(Box(FieldList("faultToday","今日公网异常","recoverToday","今日尝试后恢复","latestFault","最近公网故障")),
-                Box(FieldList("service","RayLink 本机服务","cloud","RayLink 云端可达","proxy","系统代理","task","Watchdog","heartbeat","后台最后心跳"))));
+            page.Children.Add(Columns(Box(FieldList("faultToday","今日公网异常","recoverToday","今日尝试后恢复","latestFault","最近公网故障","service","RayLink 本机服务")),
+                Box(FieldList("cloud","RayLink 云端可达","proxy","系统代理","task","Watchdog","heartbeat","后台最后心跳"))));
         }
         private void Quality()
         {
             TitleLine("网络质量","驱动、网卡流量和公网探测分开记录。");
-            page.Children.Add(Actions(Button("立即检测",CheckNow,true)));
+            detectButton=Button("立即检测",CheckNow,true); page.Children.Add(Actions(detectButton));
             page.Children.Add(Columns(Tile("signal","Wi-Fi 信号"),Tile("down","下载速率"),Tile("up","上传速率")));
             page.Children.Add(Columns(Box(FieldList("wifi","当前 Wi-Fi","adapter","网卡型号","iface","接口","band","频段 / 信道","negotiated","接收 / 发送协商速率")),
                 Box(FieldList("ipv4","IPv4","ipv6","IPv6","gateway","默认网关","dns","DNS 服务器","totals","下载 / 上传累计"))));
@@ -216,10 +216,14 @@ namespace CmccConnect
             page.Children.Add(Columns(Box(FieldList("longest","最长单次断网","count","公网异常次数","authCount","认证异常次数","causes","故障原因分布")),
                 Box(FieldList("attemptRate","尝试后恢复比例","averageRecover","平均恢复耗时","maxRecover","最长恢复耗时","workerCount","监测进程退出","takeovers","Watchdog 接管","rayCount","RayLink 异常退出"))));
             Section("连接趋势");
+            page.Children.Add(Label("空白代表缺少有效数据。悬停可查看实际采样。",12,Muted));
             page.Children.Add(Columns(Chart("HTTP 首字节"," ms",s=>s.Latency),Chart("HTTP 抖动"," ms",s=>s.Jitter)));
             page.Children.Add(Columns(Chart("探测签名通过率","%",s=>s.Total==0?(double?)null:100d*s.Hit/s.Total,100),
                 Chart("Wi-Fi 信号","%",s=>s.Signal,100)));
-            page.Children.Add(Chart("流量 · 下载 / 上传","",s=>s.Down/1024d,null,s=>s.Up/1024d,"KiB/s，绿色下载 · 紫色上传"));
+            int scale=appearance.Int("Traffic");
+            double factor=scale==3?8d/1000000d:scale==2?1d/1048576d:1d/1024d;
+            string trafficUnit=scale==3?"Mbps":scale==2?"MiB/s":"KiB/s";
+            page.Children.Add(Chart("传输速率 · 下载 / 上传"," "+trafficUnit,s=>s.Down*factor,null,s=>s.Up*factor,"强调色为下载，紫色为上传"));
             page.Children.Add(Columns(Chart("后台 CPU","%",s=>s.Cpu),Chart("后台私有内存","",s=>s.Memory,null,null,"MiB")));
         }
         private Grid distribution;
@@ -234,18 +238,32 @@ namespace CmccConnect
         }
         private void FaultCenter()
         {
-            TitleLine("故障中心","按时间对照校园网、Windows 和 RayLink 记录。"); AddRange();
+            TitleLine("故障中心","查看生产异常与对应的 Windows、RayLink 记录。"); AddRange();
+            var filters=new WrapPanel { Margin=new Thickness(0,0,0,7) };
+            var searchLabel=Label("搜索故障",12,Muted); searchLabel.VerticalAlignment=VerticalAlignment.Center;
+            searchLabel.Margin=new Thickness(0,0,8,0); filters.Children.Add(searchLabel);
+            faultSearch=new TextBox { Width=204, Margin=new Thickness(0,0,7,0),Text=faultFilterText };
+            AutomationProperties.SetName(faultSearch,"搜索故障");faultSearch.ToolTip="可搜索状态、日期或说明";
+            filters.Children.Add(faultSearch);
+            faultFilter=new ComboBox { Width=138,ItemsSource=new[]{"全部状态","已恢复","需要人工处理","未确认恢复","历史导入"},SelectedIndex=faultFilterIndex };
+            AutomationProperties.SetName(faultFilter,"筛选故障状态");
+            filters.Children.Add(faultFilter);page.Children.Add(filters);
             page.Children.Add(Actions(Button("导出诊断报告",async()=>await Export(),true),
                 Button("打开后台日志目录",()=>System.Diagnostics.Process.Start("explorer.exe","\""+local.Runtime+"\""))));
-            faultList=new ListBox { Background=CardBg,Foreground=TextBrush,BorderBrush=Outline,Height=212, MinWidth=200, Padding=new Thickness(4),
-                DisplayMemberPath="Display" };
+            faultList=new ListBox { Background=CardBg,Foreground=TextBrush,BorderBrush=System.Windows.Media.Brushes.Transparent,
+                Height=330, MinWidth=182, Padding=new Thickness(1), ItemTemplate=FaultTemplate() };
+            ScrollViewer.SetHorizontalScrollBarVisibility(faultList,ScrollBarVisibility.Disabled);
             AutomationProperties.SetName(faultList,"故障事件");
             faultList.SelectionChanged+=delegate { if(!updatingList) PaintFaultDetail(); };
             var list=new StackPanel();
-            list.Children.Add(Metric("faultListCount","正在读取故障",14)); list.Children.Add(faultList);
-            page.Children.Add(Box(list,14));
-            faultDetail=new StackPanel(); page.Children.Add(Box(faultDetail,16));
+            list.Children.Add(Metric("faultListCount","正在读取故障",13));list.Children.Add(faultList);
+            faultDetail=new StackPanel();
+            var detail=new ScrollViewer { Content=faultDetail, Height=350, VerticalScrollBarVisibility=ScrollBarVisibility.Auto,
+                HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled };
+            page.Children.Add(Columns(Box(list,8),Box(detail,12)));
             faultSignature="";
+            faultSearch.TextChanged+=delegate { faultFilterText=faultSearch.Text; faultSignature=""; if(report!=null)PaintFaults(); };
+            faultFilter.SelectionChanged+=delegate { faultFilterIndex=faultFilter.SelectedIndex; faultSignature=""; if(report!=null)PaintFaults(); };
         }
         private void Remote()
         {
@@ -263,29 +281,7 @@ namespace CmccConnect
         private StackPanel remoteTable;
         private void Settings()
         {
-            TitleLine("设置","保存后后台自动重读配置。启动项由当前 Windows 用户管理。");
-            page.Children.Add(Actions(Button("保存设置",SaveSettings,true),Button("恢复默认",()=>ShowEditorValues(local.Defaults())),
-                Button("导入配置",ImportSettings),Button("导出配置",ExportSettings)));
-            page.Children.Add(Box(FieldList("configReceipt","后台应用状态"),12));
-            foreach(var group in local.Schema.Where(field=>field.Group!="Internal").GroupBy(field=>field.Group))
-            {
-                Section(group.Key); var panel=new StackPanel();
-                foreach(var field in group)
-                {
-                    FrameworkElement editor;
-                    if(field.Default is bool) editor=new CheckBox { Foreground=TextBrush, VerticalAlignment=VerticalAlignment.Center, MinHeight=25, Content="开启" };
-                    else if(field.Choices.Length>0) editor=new ComboBox { ItemsSource=field.Choices,MinHeight=27,Foreground=TextBrush, Background=CardBg };
-                    else editor=new TextBox { MaxLength=5,Foreground=TextBrush,Background=Bg, BorderBrush=Outline,MinHeight=27,
-                        Padding=new Thickness(6,1,6,1),VerticalContentAlignment=VerticalAlignment.Center };
-                    editors[field.Key]=editor;
-                    string limits=field.Unit==""?"":"  ("+field.Unit+")";
-                    var row=PairRow(field.Label+limits,editor);panel.Children.Add(row);
-                }
-                page.Children.Add(Box(panel,15));
-            }
-            page.Children.Add(Box(Label("RayLink 自动修复默认关闭。打开后，只有在公网最近已通过探测、服务连续检查为停止时，才发出一次启动请求。权限不足会记录退出码。",12,Muted)));
-            ShowEditorValues(config);
-            editorRevision=config.Text("Revision");
+            SettingsCards();
         }
         private void ShowEditorValues(Dictionary<string,object> values)
         {
@@ -323,9 +319,13 @@ namespace CmccConnect
         {
             try
             {
-                var next=EditorValues(); config=await Task.Run(()=>local.SaveConfig(next,true,editorRevision));
-                editorRevision=config.Text("Revision");
-                bool previous=dark; SetTheme(); if(previous!=dark)Build();
+                var next=EditorValues(); var look=CollectAppearances();
+                var before=local.ReadConfig();
+                if(local.Schema.Any(field=>!Equals(before.Get(field.Key),next.Get(field.Key))))
+                    config=await Task.Run(()=>local.SaveConfig(next,true,editorRevision));
+                Data.Write(AppearancePath,look);
+                appearance=look;paneHidden=false;
+                SetTheme(); Build(); Paint();
                 Say("已保存。应用状态由后台心跳确认。"); await Refresh(true);
             }
             catch (InvalidDataException ex) { Say(ex.Message); }
@@ -337,7 +337,8 @@ namespace CmccConnect
             if(dialog.ShowDialog(this)!=true)return;
             var values=Data.Read(dialog.FileName,16384);string error=local.Validate(values);
             if(error!=null){Say(error);return;}
-            ShowEditorValues(values);Say("已载入配置，请确认后保存。临时暂停沿用本机状态。");
+            ShowEditorValues(values);if(values.Get("Appearance")!=null)ShowAppearances(values.Map("Appearance"));
+            Say("已载入配置，请确认后保存。临时暂停沿用本机状态。");
         }
         private void ExportSettings()
         {
@@ -347,7 +348,7 @@ namespace CmccConnect
             {
                 var values=EditorValues();string error=local.Validate(values);
                 if(error!=null){Say(error);return;}
-                values["PauseUntilUtc"]="";Data.Write(dialog.FileName,values);Say("已导出配置。");
+                values["PauseUntilUtc"]="";values["Appearance"]=CollectAppearances();Data.Write(dialog.FileName,values);Say("已导出配置。");
             }
             catch(Exception ex){Say("导出失败（"+ex.GetType().Name+"）。");}
         }
@@ -364,15 +365,25 @@ namespace CmccConnect
             sidebarState.Text=ModeTitle;
             if(overviewHealth!=null)overviewHealth.Text=ModeTitle;
             Field("network", (ssid==""?"Wi-Fi":ssid)+"  ·  "+Strings.State(fresh?sample.Text("Link"):""));
-            Field("internet",Strings.State(state),state=="Online"?Good:state=="Portal"||state=="Partial"?Warn:state==""?Muted:Bad);
+            string internet=state==""?(backendAlive && heartbeat.Text("Mode")=="Stopped"?"监测已停止":"公网状态未知"):Strings.State(state);
+            Field("internet",internet,state=="Online"?Good:state=="Portal"||state=="Partial"?Warn:state==""?Muted:Bad);
+            UpdateActionState(fresh);
             Field("auth","校园网认证  ·  "+Strings.State(fresh?auth:""));
             Field("updated","最近采样 "+Strings.At(status.Map("Sample").Time("At"))+"  ·  "+(fresh?"有效":"等待有效采样"));
             Field("signal",Strings.Number(fresh?sample.Number("Signal"):null,"%","0"));
             Field("latency",Strings.Number(fresh?sample.Number("Latency"):null," ms"));
             Field("jitter",Strings.Number(fresh?sample.Number("Jitter"):null," ms"));
-            Field("down",Strings.Traffic(fresh?(liveDown??sample.Number("Down")):null,true)); Field("up",Strings.Traffic(fresh?(liveUp??sample.Number("Up")):null,true));
+            Field("down",TrafficDisplay(fresh?(liveDown??sample.Number("Down")):null)); Field("up",TrafficDisplay(fresh?(liveUp??sample.Number("Up")):null));
             Field("heartbeat",Strings.At(heartbeat.Time("AtUtc"))+(backendAlive?"  ·  正常":"  ·  待确认"));
             Field("task",taskState+"  ·  任务 "+Strings.At(taskObservation.Last,"HH:mm:ss")+"  ·  心跳 "+Strings.At(watchdog.Time("AtUtc"),"HH:mm:ss"));
+            Field("recoveryMode",ModeTitle);
+            if(nav=="设置")
+            {
+                Field("clientBuild",ClientVersion);
+                Field("backendBuild",backendAlive?heartbeat.Text("Version"):"未知");
+                Field("sourceCommit",BuildRevision() ?? "本地构建");
+                Field("storage",historyBytes.HasValue?Strings.Traffic(historyBytes,false)+" / 约 160 MiB": "暂无");
+            }
             Field("configReceipt",SettingsApplied?"已应用 "+Strings.At(heartbeat.Time("ConfigAppliedAtUtc")):ModeTitle);
             Field("service",Strings.State(ray.Text("State")),ray.Text("State")=="Running"?Good:Warn);
             Field("cloud","未知"); Field("proxy",Strings.State(sameWorker && heartbeat.Flag("Monitoring") && status.Time("ProxyAtUtc")>=cutoff &&
@@ -414,7 +425,7 @@ namespace CmccConnect
                 Field("continuous",state=="Online" && recent.Continuous>0?Strings.Duration(recent.Continuous):"—");
                 Field("unobserved",Strings.Duration(recent.Unknown));
                 Field("rate24",recent.Availability.HasValue?recent.Availability.Value.ToString("P1"):"暂无");
-                Field("overviewCoverage",recent.Availability.HasValue?"监测覆盖率 "+recent.Coverage.ToString("P1"):"仅计入已判定时段");
+                Field("overviewCoverage","覆盖率 "+recent.Coverage.ToString("P1")+(recent.Coverage<.75?" · 在线率仅含已测时段":""),recent.Coverage<.75?Warn:Muted);
                 Field("faultToday",today.Length+" 次");Field("recoverToday",today.Count(f=>f.Attempted&&f.Verified)+" 次");
                 var newest=recent.Faults.FirstOrDefault(f=>f.InternetEpisode);
                 Field("latestFault",newest==null?"暂无":Strings.State(newest.Kind)+" · "+(newest.Verified?Strings.Duration(newest.Seconds):"待确认"));
@@ -448,18 +459,18 @@ namespace CmccConnect
                 distribution.ColumnDefinitions.Add(new ColumnDefinition{Width=new GridLength(values[i],GridUnitType.Star)});
                 var color=new Border { Background=tones[i] };Grid.SetColumn(color,i);distribution.Children.Add(color);
             }
-            foreach(var plot in plots){plot.Report=r;plot.InvalidateVisual();}
+            foreach(var plot in plots)plot.UpdateData(r);
         }
         private void PaintFaults()
         {
             var selected=faultList.SelectedItem as Fault;
-            string next=string.Join("|",report.Faults.Take(150).Select(f=>f.Begin.ToString("o")+f.Kind+f.Verified+f.End.ToString("o")));
-            Field("faultListCount",report.Faults.Count==0?"所选时段暂无故障":"所选时段 "+report.Faults.Count+" 条记录"+
-                (report.Faults.Count>150?"，显示最近 150 条":""));
+            var matches=report.Faults.Where(MatchesFault).ToArray();
+            string next=string.Join("|",matches.Take(150).Select(f=>f.Begin.ToString("o")+f.Kind+f.Verified+f.End.ToString("o")));
+            Field("faultListCount",matches.Length==0?"没有符合筛选的故障":"符合筛选 "+matches.Length+" 条"+ (matches.Length>150?"，显示最近 150 条":""));
             if(next!=faultSignature || faultList.ItemsSource==null)
             {
                 faultSignature=next; updatingList=true;
-                var shown=report.Faults.Take(150).ToList();faultList.ItemsSource=shown;
+                var shown=matches.Take(150).ToList();faultList.ItemsSource=shown;
                 faultList.SelectedItem=selected==null?shown.FirstOrDefault():shown.FirstOrDefault(f=>f.Begin==selected.Begin&&f.Kind==selected.Kind)??shown.FirstOrDefault();
                 updatingList=false;PaintFaultDetail();
             }
@@ -469,7 +480,7 @@ namespace CmccConnect
             faultDetail.Children.Clear();var fault=faultList.SelectedItem as Fault;
             if(fault==null){faultDetail.Children.Add(Label("选择一条故障查看时间线。",13,Muted));return;}
             faultDetail.Children.Add(Label(Strings.State(fault.Group),17,TextBrush,true));
-            faultDetail.Children.Add(Label(Strings.At(fault.Begin)+"  ·  "+fault.Note,12,Muted));
+            faultDetail.Children.Add(Label(fault.Context+"  ·  "+fault.Note,12,Muted));
             if(fault.InternetEpisode)faultDetail.Children.Add(Label("已观测 "+Strings.Duration(fault.Seconds)+"  ·  "+
                 (fault.Verified?"独立外网探测确认恢复":"恢复或后续状态未确认")+"  ·  "+(fault.Attempted?"有恢复尝试":"无恢复尝试记录"),12,Accent));
             if(fault.Attempted)faultDetail.Children.Add(Label(fault.ActionCompleted?"有操作返回成功记录，恢复因果仍待证实":"没有操作返回成功记录",12,Muted));

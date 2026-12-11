@@ -30,7 +30,12 @@ try{
     }
     if(-not $Fixture){
         [IO.File]::Delete((Join-Path ([Environment]::GetFolderPath('Startup')) 'Start-CMCCDaemon.vbs'))
-        [IO.File]::Delete((Join-Path ([Environment]::GetFolderPath('DesktopDirectory')) 'CMCC Connect\CMCC Connect.lnk'))
+        $desktop=[Environment]::GetFolderPath('DesktopDirectory')
+        $shell=New-Object -ComObject WScript.Shell
+        foreach($name in 'CMCC Connect.lnk','CMCC Connect\CMCC Connect.lnk'){
+            $link=Join-Path $desktop $name
+            if([IO.File]::Exists($link) -and $shell.CreateShortcut($link).TargetPath -eq $exe){[IO.File]::Delete($link)}
+        }
         Remove-ItemProperty -LiteralPath 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -Name CMCCConnectDesktop -ErrorAction SilentlyContinue
     }
     foreach($name in $script:CmccProjectFiles | Where-Object {$_ -ne 'network.local.json'}){[IO.File]::Delete((Join-Path $root $name))}

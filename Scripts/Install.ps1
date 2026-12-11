@@ -17,7 +17,10 @@ if(-not $BuildPath){
     if(-not (Test-Path -LiteralPath (Join-Path $BuildPath 'CMCC Connect.exe'))){$BuildPath=Join-Path $ProjectPath 'build'}
 }
 $binary=Join-Path $BuildPath 'CMCC Connect.exe'
-$version='1.0.1'
+$version='1.0.2'
+$backendVersion='1.0.1'
+$launcher=Join-Path $BuildPath 'CMCC-Watchdog-Launcher.exe'
+if(-not [IO.File]::Exists($launcher) -or -not [IO.File]::Exists("$binary.config")){throw 'The matching client configuration and silent Watchdog launcher are required.'}
 if(-not (Test-Path -LiteralPath $binary -PathType Leaf) -or
     ([Diagnostics.FileVersionInfo]::GetVersionInfo($binary)).FileVersion -ne "$version.0"){throw 'The matching Windows x64 executable is required.'}
 $files=@('CMCC-Daemon.ps1','CMCC-Watchdog.ps1','Cmcc-Network.ps1','Cmcc-DesktopBackend.ps1','Cmcc-Power.ps1','Connect-CMCC.ps1','Open-CmccPortal.ps1','Toggle-CMCCDaemon.ps1','settings.schema.json')
@@ -91,6 +94,7 @@ try {
     foreach($entry in 'CMCC-Watchdog.ps1','CMCC-Daemon.ps1','Connect-CMCC.ps1','Toggle-CMCCDaemon.ps1','Open-CmccPortal.ps1'){
         Set-CmccFile (Join-Path $PSScriptRoot 'Dispatch.ps1') (Join-Path $root $entry)
     }
+    Set-CmccFile $launcher (Join-Path $root 'CMCC-Watchdog-Launcher.exe')
     if(-not $Fixture){
         Set-CmccFile (Join-Path $backend 'Start-CMCCDaemon.vbs') (Join-Path $root 'Start-CMCCDaemon.vbs')
         Set-CmccFile (Join-Path $backend 'Start-CMCCDaemon.vbs') $startup
@@ -114,7 +118,7 @@ try {
         if($worker.HasExited){throw 'New worker exited before verification.'}
         $heartbeat=Read-CmccRuntime (Join-Path $runtime 'heartbeat.json')
         $newSnapshot=Read-CmccRuntime (Join-Path $runtime 'current.json')
-        $proved=$heartbeat.Pid -eq $worker.Id -and $heartbeat.Version -eq $version -and $heartbeat.ConfigRevision -eq $configuration.Revision -and
+        $proved=$heartbeat.Pid -eq $worker.Id -and $heartbeat.Version -eq $backendVersion -and $heartbeat.ConfigRevision -eq $configuration.Revision -and
             (-not $configuration.Monitoring -or ($newSnapshot.Sample.Pid -eq $worker.Id -and
                 (-not $requireOnline -or $newSnapshot.Sample.State -eq 'Online')))
         if(-not $proved){Start-Sleep -Milliseconds 450}
@@ -123,11 +127,15 @@ try {
 
     $exe=Join-Path $app 'CMCC Connect.exe'
     if(-not $Fixture){
-        $folder=Join-Path ([Environment]::GetFolderPath('DesktopDirectory')) 'CMCC Connect'
-        $null=[IO.Directory]::CreateDirectory($folder)
+        $desktop=[Environment]::GetFolderPath('DesktopDirectory')
         $shell=New-Object -ComObject WScript.Shell
-        $shortcut=$shell.CreateShortcut((Join-Path $folder 'CMCC Connect.lnk'))
+        $shortcut=$shell.CreateShortcut((Join-Path $desktop 'CMCC Connect.lnk'))
         $shortcut.TargetPath=$exe;$shortcut.WorkingDirectory=$app;$shortcut.IconLocation=$exe+',0';$shortcut.Save()
+        $legacyLink=Join-Path $desktop 'CMCC Connect\CMCC Connect.lnk'
+        if([IO.File]::Exists($legacyLink)){
+            $legacy=$shell.CreateShortcut($legacyLink)
+            if($legacy.TargetPath -like "$root\*\CMCC Connect.exe"){[IO.File]::Delete($legacyLink)}
+        }
         if($configuration.GuiAtLogon){Set-ItemProperty -LiteralPath 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -Name CMCCConnectDesktop -Value ('"{0}" --tray' -f $exe)}
     }
     # A repair of this release cannot replace the already-proven previous-version rollback.

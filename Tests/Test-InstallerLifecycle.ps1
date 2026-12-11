@@ -44,11 +44,12 @@ try {
     $current=Read-CmccRuntime $cfg
     $previous=Join-Path $root 'Rollback\previous'
     $checks=[ordered]@{
-        FreshInstall=($fresh.Version -eq '1.0.1' -and $fresh.Pid -gt 0)
+        FreshInstall=($fresh.Version -eq '1.0.2' -and $fresh.Pid -gt 0)
         FreshReadOnlyOnline=($fresh.Internet -eq 'Online')
         RepairReplacedWorker=($repaired.Pid -ne $fresh.Pid)
         SharedGateContentionHandled=$leaseHandled
         RepairRecreatedTask=[bool](Get-ScheduledTask -TaskName $taskName)
+        UsesSilentWatchdog=((Get-ScheduledTask -TaskName $taskName).Actions[0].Execute -eq (Join-Path $root 'CMCC-Watchdog-Launcher.exe'))
         RepairPreservedSettings=($current.NormalSec -eq 45 -and -not $current.AutoRecover)
         RepairRecreatedEntry=(Test-Path -LiteralPath (Join-Path $root 'Open-CmccPortal.ps1'))
         OfflineFilesPresent=(Test-Path -LiteralPath (Join-Path $previous 'Restore-Offline.ps1'))

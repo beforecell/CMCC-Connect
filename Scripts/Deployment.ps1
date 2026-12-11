@@ -2,7 +2,7 @@ $script:CmccTask = 'CMCCConnect Watchdog'
 $script:CmccProjectFiles = @(
     'Cmcc-Network.ps1','Cmcc-DesktopBackend.ps1','CMCC-Daemon.ps1','CMCC-Watchdog.ps1',
     'Connect-CMCC.ps1','Toggle-CMCCDaemon.ps1','Open-CmccPortal.ps1','Start-CMCCDaemon.vbs','settings.schema.json',
-    'active-package.json','network.local.json','desktop-install.json'
+    'active-package.json','network.local.json','desktop-install.json','CMCC-Watchdog-Launcher.exe'
 )
 $script:CmccConfigFiles = @('config.json','config.good.json')
 $script:CmccLegacy = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
@@ -90,10 +90,14 @@ function Save-CmccDeployment {
     })
     $hadStartup = [IO.File]::Exists($Startup)
     if ($hadStartup) { Copy-Item -LiteralPath $Startup -Destination (Join-Path $Backup 'Startup-Start-CMCCDaemon.vbs') }
-    $desktopLink=Join-Path ([Environment]::GetFolderPath('DesktopDirectory')) 'CMCC Connect\CMCC Connect.lnk'
+    $desktop=[Environment]::GetFolderPath('DesktopDirectory')
+    $desktopLink=Join-Path $desktop 'CMCC Connect.lnk'
+    $legacyDesktopLink=Join-Path $desktop 'CMCC Connect\CMCC Connect.lnk'
     $manageLink=-not $Fixture -and $Root -eq (Join-Path $env:LOCALAPPDATA 'CMCCConnect')
     $hadLink=$manageLink -and [IO.File]::Exists($desktopLink)
     if($hadLink){Copy-Item -LiteralPath $desktopLink -Destination (Join-Path $Backup 'Desktop-CMCC.lnk')}
+    $hadLegacyLink=$manageLink -and [IO.File]::Exists($legacyDesktopLink)
+    if($hadLegacyLink){Copy-Item -LiteralPath $legacyDesktopLink -Destination (Join-Path $Backup 'Desktop-CMCC-Legacy.lnk')}
     $hadTask = $false
     if (-not $Fixture) {
         $task = Get-CmccExistingTask $Root
@@ -114,7 +118,7 @@ function Save-CmccDeployment {
         Copy-Item -LiteralPath (Join-Path $Root 'App\1.0.0') -Destination (Join-Path $Backup 'LegacyApp') -Recurse
     }
     $state = [ordered]@{ Version=1; Root=$Root; Had=$had; HadStartup=$hadStartup; HadTask=$hadTask; WasRunning=$wasRunning; GuiRun=$guiRun; Package=$slot
-        ManageLink=$manageLink; HadLink=$hadLink }
+        ManageLink=$manageLink; HadLink=$hadLink; HadLegacyLink=$hadLegacyLink }
     [IO.File]::WriteAllText((Join-Path $Backup 'desktop-backup.json'), ($state|ConvertTo-Json), [Text.UTF8Encoding]::new($false))
     $hashes = @(Get-ChildItem -LiteralPath $Backup -File -Recurse | Get-FileHash | ForEach-Object {
         [pscustomobject]@{ File=$_.Path.Substring($Backup.TrimEnd('\').Length+1); SHA256=$_.Hash }
@@ -155,7 +159,16 @@ function Restore-CmccDeployment {
     if ($record.HadStartup) { Set-CmccFile (Join-Path $Backup 'Startup-Start-CMCCDaemon.vbs') $Startup }
     elseif ([IO.File]::Exists($Startup)) { [IO.File]::Delete($Startup) }
     if($record.ManageLink -and $Root -eq (Join-Path $env:LOCALAPPDATA 'CMCCConnect')){
-        $desktopLink=Join-Path ([Environment]::GetFolderPath('DesktopDirectory')) 'CMCC Connect\CMCC Connect.lnk'
+        $desktop=[Environment]::GetFolderPath('DesktopDirectory')
+        $desktopLink=Join-Path $desktop 'CMCC Connect.lnk'
+        $legacyDesktopLink=Join-Path $desktop 'CMCC Connect\CMCC Connect.lnk'
+        if($record.HadLegacyLink){
+            $null=[IO.Directory]::CreateDirectory((Split-Path $legacyDesktopLink -Parent))
+            Set-CmccFile (Join-Path $Backup 'Desktop-CMCC-Legacy.lnk') $legacyDesktopLink
+        }elseif($record.HadLink -and -not $record.PSObject.Properties['HadLegacyLink']){
+            $null=[IO.Directory]::CreateDirectory((Split-Path $legacyDesktopLink -Parent))
+            $desktopLink=$legacyDesktopLink
+        }
         if($record.HadLink){Set-CmccFile (Join-Path $Backup 'Desktop-CMCC.lnk') $desktopLink}
         elseif([IO.File]::Exists($desktopLink)){[IO.File]::Delete($desktopLink)}
     }
@@ -177,7 +190,9 @@ function Register-CmccWatcher {
     $task=Get-CmccExistingTask $Root
     $sid=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value
     $start=(Get-Date).AddMinutes(1).ToString('yyyy-MM-ddTHH:mm:ss')
-    $exe=[Security.SecurityElement]::Escape($script:CmccLegacy)
+    $launcher=Join-Path $Root 'CMCC-Watchdog-Launcher.exe'
+    if(-not [IO.File]::Exists($launcher)){throw 'The silent Watchdog launcher is missing.'}
+    $exe=[Security.SecurityElement]::Escape($launcher)
     $path=[Security.SecurityElement]::Escape((Join-Path $Root 'CMCC-Watchdog.ps1'))
     $working=[Security.SecurityElement]::Escape($Root)
     $state=$Enabled.ToString().ToLowerInvariant()
@@ -194,7 +209,7 @@ function Register-CmccWatcher {
     <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries><StartWhenAvailable>true</StartWhenAvailable><RunOnlyIfNetworkAvailable>false</RunOnlyIfNetworkAvailable>
     <RunOnlyIfIdle>false</RunOnlyIfIdle><WakeToRun>false</WakeToRun><Enabled>$state</Enabled><ExecutionTimeLimit>PT30S</ExecutionTimeLimit>
   </Settings>
-  <Actions Context="User"><Exec><Command>$exe</Command><Arguments>-NoLogo -NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -WindowStyle Hidden -File &quot;$path&quot;</Arguments><WorkingDirectory>$working</WorkingDirectory></Exec></Actions>
+  <Actions Context="User"><Exec><Command>$exe</Command><Arguments>&quot;$path&quot;</Arguments><WorkingDirectory>$working</WorkingDirectory></Exec></Actions>
 </Task>
 "@
     Register-ScheduledTask -TaskName $script:CmccTask -Xml $xml -Force | Out-Null

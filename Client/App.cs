@@ -22,8 +22,8 @@ using Draw = System.Drawing;
 
 [assembly: AssemblyTitle("CMCC Connect")]
 [assembly: AssemblyProduct("CMCC Connect")]
-[assembly: AssemblyVersion("1.0.1.0")]
-[assembly: AssemblyFileVersion("1.0.1.0")]
+[assembly: AssemblyVersion("1.0.2.0")]
+[assembly: AssemblyFileVersion("1.0.2.0")]
 
 namespace CmccConnect
 {
@@ -35,9 +35,11 @@ namespace CmccConnect
             string log = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "CMCCConnect");
             string root = Option(args, "--root") ?? log;
             string capture = Option(args, "--capture");
+            string captureCase = Option(args, "--capture-case");
             string verify = Option(args, "--verify");
             string stability=Option(args,"--stability");
             bool fixture = Option(args, "--root") != null;
+            if(captureCase!=null && (!fixture || capture==null))return 2;
             string sid = System.Security.Principal.WindowsIdentity.GetCurrent().User.Value;
             try
             {
@@ -51,8 +53,9 @@ namespace CmccConnect
                     Verification.Stability(local,hours,output);
                     return 0;
                 }
-                using (var mutex = new Mutex(false, @"Local\CMCCConnectDesktop-" + sid))
-                using (var show = new EventWaitHandle(false, EventResetMode.AutoReset, @"Local\CMCCConnectDesktopShow-" + sid))
+                string instance=sid+(fixture?"-Fixture-"+StringComparer.OrdinalIgnoreCase.GetHashCode(Path.GetFullPath(root)):"");
+                using (var mutex = new Mutex(false, @"Local\CMCCConnectDesktop-" + instance))
+                using (var show = new EventWaitHandle(false, EventResetMode.AutoReset, @"Local\CMCCConnectDesktopShow-" + instance))
                 {
                     bool owned = false;
                     if (capture == null)
@@ -69,13 +72,13 @@ namespace CmccConnect
                         {
                             if (capture != null)
                             {
-                                try { await window.Capture(capture); }
-                                catch (Exception ex) { Trace.WriteLine(ex.GetType().Name); app.Shutdown(1); return; }
+                                try { await window.Capture(capture,captureCase); }
+                                catch (Exception ex) { Directory.CreateDirectory(capture);File.WriteAllText(Path.Combine(capture,"capture-error.txt"),ex.GetType().Name+" "+ex.Message);app.Shutdown(1);return; }
                                 app.Shutdown(0);
                             }
                             else
                             {
-                                if (args.Contains("--tray") && local.ReadConfig().Flag("Tray")) window.Hide();
+                                if (args.Contains("--tray") && local.ReadConfig().Flag("Tray") && !window.ShowWindowAtStartup) window.Hide();
                                 await window.Refresh(true);
                             }
                         };
@@ -113,7 +116,7 @@ namespace CmccConnect
         private readonly Dictionary<string, FrameworkElement> editors = new Dictionary<string, FrameworkElement>();
         private readonly List<Plot> plots = new List<Plot>();
         private Dictionary<string, object> config, status = Data.Object(null), heartbeat = Data.Object(null), watchdog = Data.Object(null);
-        private Border canvas, sideStatus;
+        private Border canvas;
         private StackPanel page;
         private ScrollViewer scroll;
         private TextBlock notice, sidebarState;
@@ -144,21 +147,22 @@ namespace CmccConnect
             this.local = local; this.captureOnly = captureOnly;
             history = new BackgroundData(local); config = local.ReadConfig();
             Title = "CMCC Connect";
-            Width = 1240; Height = 850; MinWidth = 746; MinHeight = 570;
+            Width = 1080; Height = 740; MinWidth = 560; MinHeight = 430;
             if (SystemParameters.WorkArea.Width < Width) Width = Math.Max(MinWidth, SystemParameters.WorkArea.Width - 32);
             if (SystemParameters.WorkArea.Height < Height) Height = Math.Max(MinHeight, SystemParameters.WorkArea.Height - 38);
             WindowStartupLocation = WindowStartupLocation.CenterScreen;
-            FontFamily = new FontFamily("Microsoft YaHei UI");
+            FontFamily = new FontFamily("Segoe UI, Microsoft YaHei UI");
             Language = System.Windows.Markup.XmlLanguage.GetLanguage("zh-CN");
             FontSize = 13; UseLayoutRounding = true; SnapsToDevicePixels = true;
             try { Icon = Imaging.CreateBitmapSourceFromHIcon(Draw.Icon.ExtractAssociatedIcon(Assembly.GetExecutingAssembly().Location).Handle, Int32Rect.Empty, BitmapSizeOptions.FromEmptyOptions()); }
             catch (Exception ex) { Trace.WriteLine(ex.GetType().Name); }
-            SetTheme(); Build();
+            InitializeFluent(); SetTheme(); Build();
             if (!captureOnly) CreateTray();
             timer.Interval = TimeSpan.FromSeconds(2);
             timer.Tick += async delegate { await Refresh(false); };
             if (!captureOnly) timer.Start();
-            IsVisibleChanged += delegate { timer.Interval = TimeSpan.FromSeconds(IsVisible ? 2 : 15); };
+            IsVisibleChanged += delegate { UpdateRefreshInterval(); };
+            StateChanged += delegate { UpdateRefreshInterval(); };
             Closing += delegate(object sender, System.ComponentModel.CancelEventArgs e)
             {
                 if (!closing && !captureOnly && config.Flag("Tray")) { e.Cancel = true; Hide(); return; }
@@ -171,6 +175,10 @@ namespace CmccConnect
                 if (e.Key == Key.S && (Keyboard.Modifiers & ModifierKeys.Control) != 0 && nav == "设置") { e.Handled = true; SaveSettings(); }
             };
         }
+        private void UpdateRefreshInterval()
+        {
+            timer.Interval = TimeSpan.FromSeconds(checkPending || IsVisible && WindowState != WindowState.Minimized ? 2 : 15);
+        }
         private static Brush Color(string hex)
         {
             var brush = new SolidColorBrush((Color)ColorConverter.ConvertFromString(hex));
@@ -180,63 +188,24 @@ namespace CmccConnect
         private void SetTheme()
         {
             if (!darkForced) dark = WantsDark();
-            Bg = Color(dark ? "#101922" : "#F1F5F6");
-            CardBg = Color(dark ? "#172430" : "#FFFFFF"); Outline = Color(dark ? "#2D404F" : "#DDE7E9");
-            TextBrush = Color(dark ? "#F0F6FA" : "#182D36"); Muted = Color(dark ? "#A4B8C5" : "#506A75");
-            Accent = Color(dark ? "#61DECC" : "#087D73"); Tint = Color(dark ? "#1E393B" : "#E1F4F0");
-            Secondary = Color(dark ? "#A7BDFF" : "#5A68BC");
-            Good = Accent; Warn = Color(dark ? "#FFC474" : "#98540D"); Bad = Color(dark ? "#FFABAA" : "#AF3D45");
-            Side = Color(dark ? "#0C141D" : "#122A37"); SideText = Color("#DDEBF0");
-            Background = Bg; Foreground = TextBrush;
+            ApplyFluent();
         }
         private void Build()
         {
             var root = new Grid();
-            root.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(199) });
+            bool collapsed=narrow || paneHidden || appearance.Int("Pane")==1;
+            root.ColumnDefinitions.Add(new ColumnDefinition { Width=new GridLength(collapsed?50:180) });
             root.ColumnDefinitions.Add(new ColumnDefinition());
-            var left = new DockPanel { Background = Side, LastChildFill = true };
-            root.Children.Add(left);
-            var brand = new Grid { Margin = new Thickness(20,27,10,29) };
-            brand.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(31) });
-            brand.ColumnDefinitions.Add(new ColumnDefinition());
-            var icon = Label("\uE701", 17, Color("#75E5D4"), true);
-            icon.FontFamily = new FontFamily("Segoe Fluent Icons"); icon.VerticalAlignment = VerticalAlignment.Center;
-            brand.Children.Add(icon);
-            var word = Label("CMCC Connect", 18, Color("#FFFFFF"), true);
-            Grid.SetColumn(word, 1); brand.Children.Add(word); DockPanel.SetDock(brand, Dock.Top); left.Children.Add(brand);
-            sideStatus = new Border { Margin = new Thickness(14,8,14,20), Padding = new Thickness(11,10,10,10), CornerRadius = new CornerRadius(9),
-                Background = Color("#223D49") };
-            var identity = new StackPanel();
-            sidebarState = Label("读取后台状态", 13, SideText, true);
-            identity.Children.Add(sidebarState); identity.Children.Add(Label("CMCC-EDU  ·  Windows", 11, Color("#AAC3CC")));
-            sideStatus.Child = identity; DockPanel.SetDock(sideStatus, Dock.Bottom); left.Children.Add(sideStatus);
-            var sideNav = new StackPanel { Margin = new Thickness(11,0,11,0) };
-            string[] pages = {"总览","网络质量","历史统计","故障中心","远控可靠性","设置"};
-            string[] glyphs = {"\uE80F","\uE701","\uE9D9","\uE7BA","\uE7F4","\uE713"};
-            for (int i = 0; i < pages.Length; i++)
-            {
-                string name = pages[i];
-                var link = Button(name, async () => { nav=name; Build(); Paint(); await Refresh(true); }, false);
-                link.HorizontalContentAlignment = HorizontalAlignment.Left;
-                link.Padding = new Thickness(12,10,11,10); link.Margin = new Thickness(0,0,0,4);
-                link.Foreground = SideText; link.BorderBrush = Brushes.Transparent;
-                link.Background = Color(name == nav ? "#29515D" : (dark ? "#0C141D" : "#122A37"));
-                var layout = new StackPanel { Orientation = Orientation.Horizontal };
-                var mono = Label(glyphs[i], 15, Color(name == nav ? "#76E7D4" : "#9AB9C9"));
-                mono.FontFamily = new FontFamily("Segoe Fluent Icons"); mono.Width = 26; mono.VerticalAlignment = VerticalAlignment.Center;
-                layout.Children.Add(mono); layout.Children.Add(Label(name, 13, SideText, name == nav));
-                link.Content = layout; sideNav.Children.Add(link);
-            }
-            left.Children.Add(sideNav);
-
-            canvas = new Border { Background = Bg }; Grid.SetColumn(canvas, 1); root.Children.Add(canvas);
+            root.Children.Add(Navigation());
+            canvas = new Border { Background=mica?Brushes.Transparent:Bg };
+            Grid.SetColumn(canvas,1);root.Children.Add(canvas);
             var main = new DockPanel();
-            notice = Label("", 12, Accent); notice.Margin = new Thickness(27,4,26,12);
+            notice = Label("", 12, Accent); notice.Margin = new Thickness(20,4,20,9);
             notice.Visibility = Visibility.Collapsed; DockPanel.SetDock(notice, Dock.Bottom); main.Children.Add(notice);
             scroll = new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
-            page = new StackPanel { Margin = new Thickness(26,24,26,25) };
+            page = new StackPanel { Margin=new Thickness(Compact?14:22,Compact?13:19,Compact?14:22,14), MaxWidth=1320 };
             scroll.Content = page; main.Children.Add(scroll); canvas.Child = main; Content = root;
-            fields.Clear(); editors.Clear(); plots.Clear(); faultList=null; faultDetail=null; overviewHealth=null;
+            fields.Clear(); editors.Clear(); plots.Clear(); faultList=null; faultDetail=null; overviewHealth=null;detectButton=portalButton=pauseButton=null;
             switch (nav)
             {
                 case "网络质量": Quality(); break;
@@ -287,6 +256,7 @@ namespace CmccConnect
             menu.Items.Add(new Forms.ToolStripSeparator());
             TrayItem(menu, "退出图形界面", ExitGui);
             tray = new Forms.NotifyIcon { Icon=icons["Backend"], Visible=config.Flag("Tray"), Text="CMCC Connect", ContextMenuStrip=menu };
+            ThemeTray(menu);
             tray.DoubleClick += delegate { Dispatcher.BeginInvoke(new Action(Bring)); };
             tray.BalloonTipClicked += delegate { Dispatcher.BeginInvoke(new Action(OpenFaults)); };
         }
@@ -370,6 +340,7 @@ namespace CmccConnect
                         taskObservation=local.Fixture?new TaskObservation():Local.ReadTask();
                         rayStartAccess = local.Fixture ? -1 : Local.RayStartAccess();
                         if(visible)power=PowerObservation.Read();
+                        if(section=="设置")historyBytes=RuntimeBytes();
                         taskRefresh=now;
                     }
                     taskState=local.Fixture?"隔离实例":taskObservation.Describe(watchdog,now,config.Int("WatchdogSec"));
@@ -383,9 +354,19 @@ namespace CmccConnect
                         reportRefresh=now;
                     }
                 });
+                if (checkPending)
+                {
+                    bool finished = Local.SampleFresh(status,heartbeat,backendAlive,DateTimeOffset.Now)
+                        && status.Map("Sample").Time("At") >= lastCheck;
+                    if(finished || DateTimeOffset.Now - lastCheck >= TimeSpan.FromSeconds(40))
+                    {
+                        checkPending=false; UpdateRefreshInterval(); UpdateActionState(false);
+                        if (visible) Say(finished ? "后台已返回新的网络检测结果。" : "等待检测结果超时，可稍后再试。");
+                    }
+                }
                 if (visible)
                 {
-                    if (!darkForced && dark != WantsDark() && nav != "设置") { SetTheme(); Build(); }
+                    if (!darkForced && themeSignature!=ThemeKey() && nav!="设置") { SetTheme(); Build(); }
                     Paint();
                 }
                 UpdateTray();
@@ -420,22 +401,22 @@ namespace CmccConnect
         private void CheckNow()
         {
             if (DateTimeOffset.Now - lastCheck < TimeSpan.FromSeconds(5) || checkPending) { if (IsVisible) Say("检测请求已发送，请等待本轮结果。"); return; }
+            bool fresh=Local.SampleFresh(status,heartbeat,backendAlive,DateTimeOffset.Now);
+            if(RecoveryInProgress(fresh)){if(IsVisible)Say("后台正在恢复或复测网络，请等待本轮结果。");return;}
             try
             {
                 if(backendAlive && heartbeat.Text("Mode")=="Stopped"){Say("监测已停止，请先在设置中开启。");return;}
+                var requestedAt = DateTimeOffset.Now;
                 local.RequestCheck(!backendAlive);
-                lastCheck = DateTimeOffset.Now; checkPending = true;
+                lastCheck = requestedAt; checkPending = true; UpdateRefreshInterval(); UpdateActionState(false);
                 if (IsVisible) Say("已请求后台立即检测。");
-                var pending = new DispatcherTimer { Interval = TimeSpan.FromSeconds(10) };
-                pending.Tick += async delegate { pending.Stop(); checkPending=false; await Refresh(true); };
-                pending.Start();
             }
             catch (Exception ex) { Say("无法发出检测请求（" + ex.GetType().Name + "）。"); }
         }
         private async void OpenPortal()
         {
-            if (DateTimeOffset.Now-lastPortal < TimeSpan.FromSeconds(8)) return;
-            lastPortal=DateTimeOffset.Now; Bring();
+            if (portalPending || DateTimeOffset.Now-lastPortal < TimeSpan.FromSeconds(8)) return;
+            lastPortal=DateTimeOffset.Now; portalPending=true; Bring(); UpdateActionState(false);
             Say("正在查找运营商认证入口。");
             try
             {
@@ -447,6 +428,7 @@ namespace CmccConnect
                     result == 3 ? "当前未检测到校园网认证门户。" : "暂时无法确认认证门户。");
             }
             catch (Exception ex) { Say("无法打开认证页（" + ex.GetType().Name + "）。"); }
+            finally { portalPending=false; UpdateActionState(false); }
         }
         private async void Pause()
         {
@@ -472,29 +454,6 @@ namespace CmccConnect
                 Say("已导出脱敏诊断报告。");
             }
             catch (Exception ex) { Say("无法导出诊断报告（" + ex.GetType().Name + "）。"); }
-        }
-        internal async Task Capture(string directory)
-        {
-            Directory.CreateDirectory(directory);
-            Width=1240; Height=920;
-            var pages = new[] { "总览","网络质量","历史统计","故障中心","远控可靠性","设置" };
-            for (int i=0; i<pages.Length; i++)
-            {
-                nav=pages[i]; darkForced=true; dark=false; SetTheme(); Build(); await Refresh(true);
-                await Dispatcher.InvokeAsync(UpdateLayout, DispatcherPriority.ApplicationIdle).Task;
-                WriteImage(Path.Combine(directory,(i+1).ToString("00")+"-"+pages[i]+".png"));
-            }
-            nav="总览"; dark=true; SetTheme(); Build(); await Refresh(true);
-            await Dispatcher.InvokeAsync(UpdateLayout, DispatcherPriority.ApplicationIdle).Task;
-            WriteImage(Path.Combine(directory,"07-总览-深色.png"));
-        }
-        private void WriteImage(string path)
-        {
-            var visual=(FrameworkElement)Content;
-            var bitmap=new RenderTargetBitmap((int)Math.Ceiling(visual.ActualWidth),(int)Math.Ceiling(visual.ActualHeight),96,96,PixelFormats.Pbgra32);
-            bitmap.Render(visual);
-            var encoder=new PngBitmapEncoder(); encoder.Frames.Add(BitmapFrame.Create(bitmap));
-            using(var stream=File.Create(path)) encoder.Save(stream);
         }
     }
 }

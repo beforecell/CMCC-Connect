@@ -57,6 +57,13 @@ namespace CmccConnect
         internal readonly List<Evidence> Transitions=new List<Evidence>();
         internal double Seconds;
         internal string Group { get { return Transitions.Select(item=>item.State).Distinct().Skip(1).Any()?"Mixed":Kind; } }
+        internal bool Imported { get { return Kind=="NcsiPortal"; } }
+        internal bool NeedsAttention { get { return !Verified && (Kind=="Portal" || Kind=="NcsiPortal" || Transitions.Any(x=>x.State=="Portal")); } }
+        public string Title { get { return Strings.State(Group); } }
+        public string Context { get { return Strings.At(Begin)+" · "+(Imported?"历史导入 · ":"")+
+            (Verified?"已恢复":NeedsAttention?"认证待确认":Attempted?"已尝试恢复":"待确认")+
+            (Seconds>0?" · "+Strings.Duration(Seconds):""); } }
+        public string StatusGlyph { get { return Verified?"\uE73E":NeedsAttention?"\uE7BA":Imported?"\uE81C":"\uE946"; } }
         public string Display { get { return Strings.At(Begin) + "    " + Strings.State(Kind) + (Verified ? "  ·  已复测恢复" : ""); } }
     }
 

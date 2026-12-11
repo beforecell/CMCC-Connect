@@ -16,11 +16,10 @@ try{
 if($manifest.WasRunning){Start-CmccWorkerTask $root}
 $exe=if($manifest.Package -match '^\d+\.\d+\.\d+-[a-f0-9]{12}$'){Join-Path $root ('Packages\'+$manifest.Package+'\App\CMCC Connect.exe')}
     else{Join-Path $root 'App\1.0.0\CMCC Connect.exe'}
-if(Test-Path -LiteralPath $exe){
-    $folder=Join-Path ([Environment]::GetFolderPath('DesktopDirectory')) 'CMCC Connect'
-    $null=[IO.Directory]::CreateDirectory($folder)
+if(-not $manifest.ManageLink -and (Test-Path -LiteralPath $exe)){
+    $desktop=[Environment]::GetFolderPath('DesktopDirectory')
     $shell=New-Object -ComObject WScript.Shell
-    $link=$shell.CreateShortcut((Join-Path $folder 'CMCC Connect.lnk'))
+    $link=$shell.CreateShortcut((Join-Path $desktop 'CMCC Connect.lnk'))
     $link.TargetPath=$exe;$link.WorkingDirectory=Split-Path $exe -Parent;$link.IconLocation=$exe+',0';$link.Save()
 }
 'Previous CMCC Connect restored from the verified offline backup.'
