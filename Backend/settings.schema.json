@@ -1,0 +1,26 @@
+{
+  "Version": 1,
+  "CampusInterface": "00000000-0000-0000-0000-000000000000",
+  "Fields": [
+    {"Key":"NormalSec","Default":30,"Min":15,"Max":300,"Step":1,"Label":"正常探测间隔","Unit":"秒","Group":"探测与恢复"},
+    {"Key":"FaultSec","Default":5,"Min":5,"Max":60,"Step":1,"Label":"异常探测间隔","Unit":"秒","Group":"探测与恢复"},
+    {"Key":"TimeoutSec","Default":3,"Min":2,"Max":6,"Step":1,"Label":"单节点超时","Unit":"秒","Group":"探测与恢复"},
+    {"Key":"ConfirmCount","Default":2,"Min":2,"Max":6,"Step":1,"Label":"连续确认次数","Unit":"次","Group":"探测与恢复"},
+    {"Key":"SummarySec","Default":120,"Min":60,"Max":900,"Step":1,"Label":"正常日志汇总间隔","Unit":"秒","Group":"探测与恢复"},
+    {"Key":"Adaptive","Default":true,"Label":"异常时加密探测并逐步退避","Group":"探测与恢复"},
+    {"Key":"EventTrigger","Default":true,"Label":"响应 Windows 网络和唤醒事件","Group":"探测与恢复"},
+    {"Key":"AutoRecover","Default":true,"Label":"自动恢复校园网","Group":"探测与恢复"},
+    {"Key":"PauseMinutes","Default":30,"Min":5,"Max":1440,"Step":1,"Label":"快捷暂停时长","Unit":"分钟","Group":"探测与恢复"},
+    {"Key":"PauseUntilUtc","Default":"","Group":"Internal"},
+    {"Key":"WatchdogSec","Default":60,"Min":60,"Max":300,"Step":60,"Label":"Watchdog 检查间隔","Unit":"秒（60 的倍数）","Group":"后台与远控"},
+    {"Key":"HeartbeatSec","Default":90,"Min":75,"Max":300,"Step":1,"Label":"心跳超时阈值","Unit":"秒","Group":"后台与远控"},
+    {"Key":"BackgroundAtLogon","Default":true,"Label":"Windows 登录时启动后台","Group":"后台与远控"},
+    {"Key":"GuiAtLogon","Default":false,"Label":"Windows 登录时启动图形界面","Group":"后台与远控"},
+    {"Key":"RayRecover","Default":false,"Label":"公网正常时尝试启动已停止的 RayLink 服务","Group":"后台与远控"},
+    {"Key":"MaintainBypass","Default":true,"Label":"维持已有的极速网络直连条目","Group":"后台与远控"},
+    {"Key":"HistoryDays","Default":30,"Min":7,"Max":90,"Step":1,"Label":"运行历史保留时间","Unit":"天","Group":"界面与存储"},
+    {"Key":"Theme","Default":0,"Min":0,"Max":2,"Step":1,"Choices":["跟随系统","浅色","深色"],"Label":"颜色主题","Group":"界面与存储"},
+    {"Key":"Tray","Default":true,"Label":"关闭窗口时保留系统托盘","Group":"界面与存储"},
+    {"Key":"Notify","Default":1,"Min":0,"Max":2,"Step":1,"Choices":["关闭","关键事件","全部状态提醒"],"Label":"通知级别","Group":"界面与存储"}
+  ]
+}

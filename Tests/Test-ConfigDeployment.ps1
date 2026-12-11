@@ -1,0 +1,51 @@
+param([Parameter(Mandatory)][string]$ResultPath)
+$ErrorActionPreference='Stop'
+$base=Split-Path $PSScriptRoot -Parent
+$source=Join-Path $base 'Backend'
+. (Join-Path $source 'Cmcc-Network.ps1')
+. (Join-Path $source 'Cmcc-DesktopBackend.ps1')
+. (Join-Path $base 'Scripts\Deployment.ps1')
+$fixture=Join-Path (Split-Path $ResultPath -Parent) ('settings-fixture-' + [guid]::NewGuid().ToString('N'))
+$root=Join-Path $fixture 'project'
+$null=[IO.Directory]::CreateDirectory($root)
+$startup=Join-Path $fixture 'autostart-fixture.vbs'
+$configPath=Join-Path $root 'config.json'
+$original=[pscustomobject](New-CmccConfig)
+$cases=[ordered]@{}
+$initial=Read-CmccConfig $root -Repair
+$cases.DefaultRecoveryEnabled=$initial.Value.AutoRecover -and -not $initial.Value.RayRecover
+$original.NormalSec=45
+Write-CmccRuntime $configPath $original
+$cases.AcceptedNewInterval=(Read-CmccConfig $root -Repair).Value.NormalSec -eq 45
+[IO.File]::WriteAllText($configPath,'{broken')
+$recovered=Read-CmccConfig $root -Repair
+$cases.CorruptFileRestored=($recovered.State -eq 'Recovered' -and (Read-CmccRuntime $configPath).NormalSec -eq 45)
+$original.WatchdogSec=61
+Write-CmccRuntime $configPath $original
+$cases.InvalidWatchdogStepRejected=(Read-CmccConfig $root -Repair).State -eq 'Recovered'
+$original=(Read-CmccConfig $root).Value
+$marker=Join-Path $root 'service.enabled'
+[IO.File]::WriteAllText($marker,'Enabled')
+$now=[datetime]::UtcNow
+$original.PauseUntilUtc=$now.AddMinutes(10).ToString('o')
+$cases.PauseDisablesActionsOnly=(-not (Test-CmccAutoRecover $original $marker $now)) -and (Test-CmccAutoRecover $original $marker $now.AddMinutes(11))
+
+$main=Join-Path $root 'CMCC-Daemon.ps1'
+$new=Join-Path $root 'Open-CmccPortal.ps1'
+[IO.File]::WriteAllText($main,'old fixture')
+[IO.File]::WriteAllText($startup,'old startup fixture')
+$backup=Join-Path $fixture 'backup'
+Save-CmccDeployment $root $backup $startup -Fixture
+try {
+    [IO.File]::WriteAllText($main,'replaced fixture')
+    [IO.File]::WriteAllText($new,'new fixture')
+    [IO.File]::WriteAllText($startup,'new startup fixture')
+    throw [Management.Automation.RuntimeException]::new('Injected deployment failure')
+} catch [Management.Automation.RuntimeException] {
+    Restore-CmccDeployment $root $backup $startup -Fixture
+}
+$cases.DeploymentFailureRestoresFiles=([IO.File]::ReadAllText($main) -eq 'old fixture' -and
+    [IO.File]::ReadAllText($startup) -eq 'old startup fixture' -and -not [IO.File]::Exists($new) -and (Read-CmccConfig $root).Value.NormalSec -eq 45)
+Write-CmccRuntime $ResultPath $cases
+$cases
+if($cases.Values -contains $false){exit 1}
