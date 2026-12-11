@@ -7,6 +7,23 @@ $script:CmccProjectFiles = @(
 $script:CmccConfigFiles = @('config.json','config.good.json')
 $script:CmccLegacy = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
 
+function Enter-CmccDeploymentLock {
+    param([string]$Path, [ValidateRange(1,60)][int]$TimeoutSeconds=12)
+    $timer=[Diagnostics.Stopwatch]::StartNew()
+    do {
+        try { return [IO.File]::Open($Path,'OpenOrCreate','ReadWrite','None') }
+        catch [IO.IOException] {
+            $cause=$_.Exception
+            while ($cause.InnerException) { $cause=$cause.InnerException }
+            if (($cause.HResult -band 0xffff) -notin 32,33) { throw }
+            if ($timer.Elapsed.TotalSeconds -ge $TimeoutSeconds) {
+                throw [TimeoutException]::new('A CMCC launcher or recovery operation is using the local deployment lock.')
+            }
+            Start-Sleep -Milliseconds 180
+        }
+    } while ($true)
+}
+
 function Set-CmccFile {
     param([string]$Source, [string]$Target)
     $next = "$Target.$PID.upgrade"

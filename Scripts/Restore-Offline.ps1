@@ -8,9 +8,9 @@ if($manifest.Root -ne $root -or $PSScriptRoot -ne $expected){throw 'Offline back
 $startup=Join-Path ([Environment]::GetFolderPath('Startup')) 'Start-CMCCDaemon.vbs'
 if($Preview){[pscustomobject]@{Root=$root;Backup=$expected;RestoreFiles=$manifest.Had;Task=$manifest.HadTask};return}
 $runtime=Join-Path $root 'runtime'
-$lock=[IO.File]::Open((Join-Path $runtime 'desktop-deploy.lock'),'OpenOrCreate','ReadWrite','None')
+$lock=Enter-CmccDeploymentLock (Join-Path $runtime 'desktop-deploy.lock')
 try{
-    $recovery=[IO.File]::Open((Join-Path $runtime 'recovery.lock'),'OpenOrCreate','ReadWrite','None')
+    $recovery=Enter-CmccDeploymentLock (Join-Path $runtime 'recovery.lock')
     try{Restore-CmccDeployment $root $PSScriptRoot $startup -NoStart}finally{$recovery.Dispose()}
 }finally{$lock.Dispose()}
 if($manifest.WasRunning){Start-CmccWorkerTask $root}

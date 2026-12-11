@@ -19,7 +19,7 @@ $task=Get-CmccExistingTask $root
 $exe=Join-Path $package 'App\CMCC Connect.exe'
 if($Preview){[pscustomobject]@{Installer=$package;Task=$script:CmccTask;RemovesProgram=$true;PreservesLocalHistory=$true};return}
 $runtime=Join-Path $root 'runtime'
-$guard=[IO.File]::Open((Join-Path $runtime 'desktop-deploy.lock'),'OpenOrCreate','ReadWrite','None')
+$guard=Enter-CmccDeploymentLock (Join-Path $runtime 'desktop-deploy.lock')
 try{
     if($task){Disable-ScheduledTask -TaskName $script:CmccTask|Out-Null}
     Stop-CmccWorker $root

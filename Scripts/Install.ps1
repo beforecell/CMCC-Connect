@@ -34,7 +34,7 @@ if($ValidateOnly){[pscustomobject]@{Version=$version;Files=$files.Count;Plan='Va
 
 $runtime=Join-Path $root 'runtime'
 $null=[IO.Directory]::CreateDirectory($runtime)
-$gate=[IO.File]::Open((Join-Path $runtime 'desktop-deploy.lock'),'OpenOrCreate','ReadWrite','None')
+$gate=Enter-CmccDeploymentLock (Join-Path $runtime 'desktop-deploy.lock')
 $startup=if($Fixture){Join-Path $root 'test-startup.vbs'}else{Join-Path ([Environment]::GetFolderPath('Startup')) 'Start-CMCCDaemon.vbs'}
 $rollback=Join-Path $root 'Rollback'
 $previous=Join-Path $rollback 'previous'
@@ -75,7 +75,7 @@ try {
     . (Join-Path $program 'Cmcc-DesktopBackend.ps1')
     $oldSnapshot=Read-CmccRuntime (Join-Path $runtime 'current.json')
     $requireOnline=$hadWorker -and $oldSnapshot.Sample.State -eq 'Online' -and -not $Fixture
-    $recoverLock=[IO.File]::Open((Join-Path $runtime 'recovery.lock'),'OpenOrCreate','ReadWrite','None')
+    $recoverLock=Enter-CmccDeploymentLock (Join-Path $runtime 'recovery.lock')
     $changed=$true
     if($priorTask){Disable-ScheduledTask -TaskName $script:CmccTask | Out-Null}
     if($hadWorker){

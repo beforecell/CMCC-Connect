@@ -4,7 +4,7 @@ Windows 11 校园网客户端。WPF 界面和 PowerShell 5.1 监测进程独立�
 
 ## 安装、修复和启动
 
-1. 下载私有仓库对应 Release 的 Windows x64 ZIP 与 SHA-256 清单。核对 ZIP 后解压完整目录。
+1. 下载私有仓库 Release 中的 Windows x64 修订安装包（文件名以 -installfix.zip 结尾）和对应 SHA-256 清单。核对 ZIP 后解压完整目录。
 2. 确认 Windows 已保存你有权使用的 CMCC-EDU WLAN 配置。无需预建任务计划。
 3. 双击 `Scripts\Install-CMCC.cmd`，或用 Windows PowerShell 执行 `.\Scripts\Install.ps1`。同一入口支持全新安装、覆盖升级及修复。
 4. 双击桌面 **CMCC Connect → CMCC Connect**。设置变更由后台心跳回执确认。**立即检测**的快捷键为 F5。
