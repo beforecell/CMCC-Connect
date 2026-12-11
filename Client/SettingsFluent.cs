@@ -27,7 +27,7 @@ namespace CmccConnect
             }),Button("导入配置",ImportSettings),Button("导出配置",ExportSettings)));
             page.Children.Add(Box(FieldList("configReceipt","后台应用状态"),9));
             AddSettingsGroup("网络检测","检查频率、超时和事件响应",true,
-                "Monitoring","NormalSec","FaultSec","TimeoutSec","ConfirmCount","Adaptive","EventTrigger");
+                "Monitoring","NormalSec","FaultSec","TimeoutSec","ConfirmCount","Adaptive","EventTrigger",PortableSettings());
             AddSettingsGroup("自动恢复","认证、暂停和重试边界",false,"AutoRecover","PauseMinutes","MaintainBypass",
                 Box(FieldList("recoveryMode","当前自动恢复状态"),8),
                 Label("检测到合法门户后按退避时序尝试，最多四次。需要人工认证时停止静默尝试。",12,Muted));

@@ -22,8 +22,8 @@ using Draw = System.Drawing;
 
 [assembly: AssemblyTitle("CMCC Connect")]
 [assembly: AssemblyProduct("CMCC Connect")]
-[assembly: AssemblyVersion("1.0.3.0")]
-[assembly: AssemblyFileVersion("1.0.3.0")]
+[assembly: AssemblyVersion("1.0.4.0")]
+[assembly: AssemblyFileVersion("1.0.4.0")]
 
 namespace CmccConnect
 {
@@ -33,7 +33,11 @@ namespace CmccConnect
         internal static int Main(string[] args)
         {
             string log = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "CMCCConnect");
-            string root = Option(args, "--root") ?? log;
+            string root = Option(args, "--root") ?? (Portable.Present ? Portable.DefaultRoot : log);
+            bool diagnostic = args.Contains("--diagnose");
+            bool guard = args.Contains("--portable-guard");
+            bool stop = args.Contains("--portable-stop");
+            Portable portable = null;
             string capture = Option(args, "--capture");
             string captureCase = Option(args, "--capture-case");
             string verify = Option(args, "--verify");
@@ -43,7 +47,25 @@ namespace CmccConnect
             string sid = System.Security.Principal.WindowsIdentity.GetCurrent().User.Value;
             try
             {
-                var local = new Local(root, fixture);
+                if (Portable.Present && !fixture)
+                {
+                    portable = new Portable(root);
+                    portable.LogEnvironment();
+                    if (diagnostic)
+                    {
+                        string missing = portable.CheckDependencies();
+                        portable.Log("diagnostics", missing == "" ? "dependencies-present" : missing);
+                        Process.Start(new ProcessStartInfo(Path.Combine(root, "startup.log")) { UseShellExecute = true });
+                        return missing == "" ? 0 : 1;
+                    }
+                }
+                var local = new Local(root, fixture, portable);
+                if (guard || stop)
+                {
+                    if (portable == null) return 2;
+                    if (stop) portable.Stop(local); else portable.StartGuard(local, false);
+                    return 0;
+                }
                 if (verify != null) return Verification.Run(local, verify);
                 if(stability!=null)
                 {
@@ -53,7 +75,7 @@ namespace CmccConnect
                     Verification.Stability(local,hours,output);
                     return 0;
                 }
-                string instance=sid+(fixture?"-Fixture-"+StringComparer.OrdinalIgnoreCase.GetHashCode(Path.GetFullPath(root)):"");
+                string instance=sid+(portable!=null?"-Portable-"+portable.Id+"-"+StringComparer.OrdinalIgnoreCase.GetHashCode(Path.GetFullPath(root)):fixture?"-Fixture-"+StringComparer.OrdinalIgnoreCase.GetHashCode(Path.GetFullPath(root)):"");
                 using (var mutex = new Mutex(false, @"Local\CMCCConnectDesktop-" + instance))
                 using (var show = new EventWaitHandle(false, EventResetMode.AutoReset, @"Local\CMCCConnectDesktopShow-" + instance))
                 {
@@ -79,6 +101,11 @@ namespace CmccConnect
                             else
                             {
                                 if (args.Contains("--tray") && local.ReadConfig().Flag("Tray") && !window.ShowWindowAtStartup) window.Hide();
+                                if (portable != null)
+                                {
+                                    try { await window.StartPortable(); }
+                                    catch (Exception error) { portable.Log("first-start", "failed", error); }
+                                }
                                 await window.Refresh(true);
                             }
                         };
@@ -92,9 +119,13 @@ namespace CmccConnect
             }
             catch (Exception ex)
             {
-                if (capture == null && verify == null && stability==null)
-                    MessageBox.Show("CMCC Connect 无法启动（" + ex.GetType().Name + "）。后台保活仍由 Windows 任务管理。", "CMCC Connect",
-                        MessageBoxButton.OK, MessageBoxImage.Error);
+                if (portable != null) portable.Log("startup", "failed", ex);
+                if (capture == null && verify == null && stability == null && !guard && !stop)
+                    MessageBox.Show(Portable.Present ?
+                        "CMCC Connect 无法启动。请完整解压至可写目录，并检查包内启动诊断。\n" +
+                        (ex is InvalidDataException ? ex.Message : ex.GetType().Name) :
+                        "CMCC Connect 无法启动（" + ex.GetType().Name + "）。请确认已完成安装，或下载正式便携包。",
+                        "CMCC Connect", MessageBoxButton.OK, MessageBoxImage.Error);
                 return 1;
             }
         }
@@ -340,13 +371,14 @@ namespace CmccConnect
                     if (visible && (section == "总览" || section == "网络质量")) ReadLiveRates(now);
                     if (loadTask)
                     {
-                        taskObservation=local.Fixture?new TaskObservation():Local.ReadTask();
+                        taskObservation=local.Fixture?new TaskObservation():local.ReadOwnTask();
                         rayStartAccess = local.Fixture ? -1 : Local.RayStartAccess();
                         if(visible)power=PowerObservation.Read();
                         if(section=="设置")historyBytes=RuntimeBytes();
                         taskRefresh=now;
                     }
-                    taskState=local.Fixture?"隔离实例":taskObservation.Describe(watchdog,now,config.Int("WatchdogSec"));
+                    taskState=local.Fixture?"隔离实例":local.PortableMode != null && !config.Flag("BackgroundAtLogon")
+                        ? "便携后台 · 登录自启关闭" : taskObservation.Describe(watchdog,now,config.Int("WatchdogSec"));
                     if (loadReport)
                     {
                         lock (historyLock)
@@ -357,6 +389,8 @@ namespace CmccConnect
                         reportRefresh=now;
                     }
                 });
+                if (local.PortableMode != null && !backendAlive && now - lastPortableGuard > TimeSpan.FromSeconds(45))
+                    await RunPortableGuard(false);
                 if (checkPending)
                 {
                     bool finished = Local.SampleFresh(status,heartbeat,backendAlive,DateTimeOffset.Now)
@@ -428,6 +462,7 @@ namespace CmccConnect
                 });
                 Say(result == 0 ? "已打开运营商认证页，请通过正常流程完成验证。" :
                     result == 2 ? "当前没有可用的 CMCC-EDU Wi-Fi 连接。" :
+                    result == 4 ? "已打开 Windows 联网检测页，请按运营商步骤认证。" :
                     result == 3 ? "当前未检测到校园网认证门户。" : "暂时无法确认认证门户。");
             }
             catch (Exception ex) { Say("无法打开认证页（" + ex.GetType().Name + "）。"); }

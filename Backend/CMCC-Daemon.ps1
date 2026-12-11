@@ -188,6 +188,8 @@ try {
     $waitStarted = [datetime]::UtcNow
 
     while ($true) {
+        if ($script:cmccPortable -and (-not [IO.File]::Exists((Join-Path $DataRoot 'portable.instance')) -or
+            [IO.File]::Exists((Join-Path $runtime 'portable.stop')))) { break }
         $now = [datetime]::UtcNow
         if ($now -ge $nextConfig) {
             $nextConfig = $now.AddSeconds(4)
@@ -327,10 +329,14 @@ try {
                 $lastPoll = $now
                 $nextCheck = $now.AddSeconds($config.NormalSec)
                 try {
+                    if ($script:cmccPortable) { Initialize-CmccInterface $DataRoot }
                     $link = Get-CmccLink
                     $verifyPortal = $oldState -eq 'Portal' -or $portal.Attempts -gt 0
-                    $observation = if ($link.State -eq 'Associated') { Get-CmccInternet $link.Source $config.TimeoutSec -VerifyAll:$verifyPortal }
+                    $observation = if ($link.State -eq 'Associated' -or ($script:cmccPortable -and $link.Source)) { Get-CmccInternet $link.Source $config.TimeoutSec -VerifyAll:$verifyPortal }
                         else { [pscustomobject]@{ State = $link.State; Portal = $null; Probes = @() } }
+                    if ($script:cmccPortable -and $link.State -ne 'Associated' -and $observation.State -eq 'Portal') {
+                        $observation.State = 'UnsupportedPortal'
+                    }
                     $now = [datetime]::UtcNow
                     $heartbeat.State = $observation.State
                     if ($observation.State -eq 'Online' -and $portal.Attempts -gt 0) {
@@ -343,6 +349,7 @@ try {
                     $auth = switch ($observation.State) {
                         'Portal' { if ($portal.Mode -eq 'Interactive') { 'InteractiveRequired' } elseif ($portal.Mode -eq 'Exhausted') { 'PortalExhausted' } else { 'PortalDetected' } }
                         'Online' { 'NoPortalObserved' }
+                        'UnsupportedPortal' { 'UnsupportedPortal' }
                         default { 'Unknown' }
                     }
                     if ($observation.State -ne $oldState -or $now -ge $nextSummary -or $observation.State -notin @('Online', 'OtherWifi')) {
@@ -357,7 +364,7 @@ try {
                         Write-CmccLog $runtime 'monitor' 'InternetRecovered' @{ Previous = $oldState }
                     }
                     $oldState = $observation.State
-                    $interval = if ($oldState -in @('Online','OtherWifi','LinkUnknown') -or -not $config.Adaptive) { $config.NormalSec }
+                    $interval = if ($oldState -in @('Online','OtherWifi','LinkUnknown','LinkOffline','UnsupportedPortal') -or -not $config.Adaptive) { $config.NormalSec }
                         elseif ($policy.Count -le [math]::Max(2,$config.ConfirmCount)) { $config.FaultSec }
                         elseif ($policy.Count -le 8) { [math]::Max(15,$config.FaultSec) }
                         else { [math]::Max($config.NormalSec,$config.FaultSec) }

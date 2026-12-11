@@ -27,6 +27,7 @@ try {
     try { $guard=[IO.File]::Open((Join-Path $runtime 'watchdog.lock'),'OpenOrCreate','ReadWrite','None') }
     catch [IO.IOException] { return }
     $now=[datetime]::UtcNow
+    if ([IO.File]::Exists((Join-Path $runtime 'portable.stop'))) { $status.State='Disabled'; return }
     $config=(Read-CmccConfig $DataRoot).Value
     $status.Threshold=$config.HeartbeatSec
     if (-not $config.BackgroundAtLogon -and -not $OnEnable) { $status.State='Disabled'; return }

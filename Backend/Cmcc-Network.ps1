@@ -2,6 +2,7 @@
 $script:cmccSsid = 'CMCC-EDU'
 $script:cmccAdapterGuid = [guid]::Empty
 $script:cmccAdapterPinned = $false
+$script:cmccPortable = $false
 $script:cmccPortalHost = 'wlan.jsyd139.com'
 $script:cmccMicrosoftProbe = 'http://www.msftconnecttest.com/connecttest.txt'
 $script:cmccEncoding = [Text.UTF8Encoding]::new($false)
@@ -10,9 +11,13 @@ $script:cmccJsonDateStrings = (Get-Command ConvertFrom-Json).Parameters.Contains
 function Initialize-CmccInterface {
     param([string]$Directory)
     $local = Read-CmccRuntime (Join-Path $Directory 'network.local.json')
+    $script:cmccPortable = [IO.File]::Exists((Join-Path $Directory 'portable.instance'))
+    $script:cmccSsid = 'CMCC-EDU'
+    if ($script:cmccPortable -and $local.CampusSsid -is [string] -and
+        $local.CampusSsid -match '^[^"\x00-\x1f]{1,32}$') { $script:cmccSsid = $local.CampusSsid }
     $id = $local.AdapterGuid -as [guid]
     $script:cmccAdapterPinned = $null -ne $id -and $id -ne [guid]::Empty
-    if ($script:cmccAdapterPinned) { $script:cmccAdapterGuid = $id }
+    if ($script:cmccAdapterPinned) { $script:cmccAdapterGuid = $id } else { $script:cmccAdapterGuid = [guid]::Empty }
 }
 
 function Invoke-CmccNative {
@@ -142,6 +147,7 @@ function Get-CmccInternet {
     $portal = $null
     $confirmed = 0
     $dnsFailures = 0
+    $otherPortal = $false
     foreach ($probe in $probes) {
         $response = Invoke-CmccHttp $probe.Url $Source $TimeoutSec
         $verified = $response.ExitCode -eq 0 -and $response.Status -eq $probe.Status -and
@@ -150,6 +156,10 @@ function Get-CmccInternet {
         if ($response.ExitCode -eq 6) { $dnsFailures++ }
         $results += Get-CmccProbeSample $probe.Label $response $verified
         $portal = Find-CmccPortal $response
+        if ($script:cmccPortable -and -not $verified -and
+            (($response.Status -in @(301,302,303,307,308) -and $response.Location) -or $response.Body -match '(?i)<input\b[^>]*type\s*=\s*["'']?password\b')) {
+            $otherPortal = $true
+        }
         if ($portal -or ($confirmed -ge 2 -and -not $VerifyAll)) { break }
     }
     if (-not $portal -and $confirmed -eq 0) {
@@ -158,7 +168,7 @@ function Get-CmccInternet {
         $portal = Find-CmccPortal $fallback
         $results += Get-CmccProbeSample 'PortalFallback' $fallback $false
     }
-    $status = if ($portal) { 'Portal' } elseif ($confirmed -ge 2) { 'Online' } elseif ($confirmed -eq 1) { 'Partial' }
+    $status = if ($portal) { 'Portal' } elseif ($confirmed -ge 2) { 'Online' } elseif ($script:cmccPortable -and $otherPortal) { 'UnsupportedPortal' } elseif ($confirmed -eq 1) { 'Partial' }
         elseif ($dnsFailures -eq $probes.Count) { 'DnsFailure' } else { 'InternetUnavailable' }
     [pscustomobject]@{ State = $status; Portal = $portal; Probes = $results }
 }
@@ -207,9 +217,13 @@ function ConvertFrom-CmccWlan {
 function Get-CmccLink {
     $wlan = Invoke-CmccNative 'netsh.exe' 'wlan show interfaces' 5
     $state = [pscustomobject]@{ State = 'LinkUnknown'; Detail = ''; Name = ''; Source = $null; Dhcp = $false; Alternate = $false; Wlan = $null }
-    if ($wlan.ExitCode -ne 0) { return $state }
+    if ($wlan.ExitCode -ne 0) { if ($script:cmccPortable) { return Get-CmccGenericLink @() }; return $state }
     $interfaces = @(ConvertFrom-CmccWlan $wlan.Text)
     if (-not $script:cmccAdapterPinned) {
+        if ($script:cmccPortable -and $script:cmccSsid -eq 'CMCC-EDU') {
+            $known = @($interfaces | Where-Object {$_.Ssid -match '^CMCC[-_ ]EDU(?:[-_ ].+)?$' -and $_.Ssid -match '^[^"\x00-\x1f]{1,32}$'})
+            if ($known.Count -eq 1) { $script:cmccSsid = $known[0].Ssid }
+        }
         $associated = @($interfaces | Where-Object Ssid -eq $script:cmccSsid)
         if ($associated.Count -eq 1) { $script:cmccAdapterGuid = $associated[0].Guid }
         elseif ($interfaces.Count -eq 1) { $script:cmccAdapterGuid = $interfaces[0].Guid }
@@ -218,7 +232,7 @@ function Get-CmccLink {
     $campus = $interfaces | Where-Object Guid -eq $script:cmccAdapterGuid | Select-Object -First 1
     $state.Wlan = $campus
     $state.Alternate = [bool]($interfaces | Where-Object { $_.Ssid -and $_.Ssid -ne $script:cmccSsid })
-    if (-not $campus) { return $state }
+    if (-not $campus) { if ($script:cmccPortable) { return Get-CmccGenericLink $interfaces }; return $state }
     $physical = @(Get-NetAdapter -Physical -ErrorAction Stop)
     $adapter = $physical | Where-Object { [guid]$_.InterfaceGuid -eq $script:cmccAdapterGuid } | Select-Object -First 1
     if (-not $adapter -or $adapter.Name -match '["\r\n]') { return $state }
@@ -231,8 +245,14 @@ function Get-CmccLink {
             })
         }
     }
-    if ($campus.Ssid -and $campus.Ssid -ne $script:cmccSsid) { $state.State = 'OtherWifi'; return $state }
-    if ($campus.Disconnected) { $state.State = 'WifiDisconnected'; return $state }
+    if ($campus.Ssid -and $campus.Ssid -ne $script:cmccSsid) { if ($script:cmccPortable) { return Get-CmccGenericLink $interfaces }; $state.State = 'OtherWifi'; return $state }
+    if ($campus.Disconnected) {
+        if ($script:cmccPortable) {
+            $generic = Get-CmccGenericLink $interfaces
+            if ($generic.Source) { return $generic }
+        }
+        $state.State = 'WifiDisconnected'; return $state
+    }
     if ($campus.Ssid -ne $script:cmccSsid) { return $state }
 
     $ipconfig = Get-NetIPConfiguration -InterfaceIndex $adapter.ifIndex -ErrorAction Stop
@@ -249,6 +269,29 @@ function Get-CmccLink {
     $state.State = 'Associated'
     $state.Source = [ipaddress]$address.IPAddress
     $state
+}
+
+function Get-CmccGenericLink {
+    param($WlanInterfaces)
+    $result = [pscustomobject]@{State='LinkOffline'; Detail=''; Name=''; Source=$null; Dhcp=$false; Alternate=$true; Wlan=$null; AdapterGuid=[guid]::Empty}
+    $physical = @(Get-NetAdapter -Physical -ErrorAction SilentlyContinue | Where-Object Status -eq 'Up')
+    $ports = @(Get-NetIPConfiguration -ErrorAction SilentlyContinue | Where-Object {
+        $_.InterfaceIndex -in $physical.ifIndex -and $_.IPv4DefaultGateway
+    } | Sort-Object {$_.NetIPv4Interface.InterfaceMetric})
+    foreach ($port in $ports) {
+        $address = $port.IPv4Address | Where-Object {
+            $_.AddressState -eq 'Preferred' -and $_.IPAddress -notlike '169.254.*' -and $_.IPAddress -notlike '127.*' -and $_.IPAddress -ne '0.0.0.0'
+        } | Select-Object -First 1
+        if (-not $address) { continue }
+        $adapter = $physical | Where-Object ifIndex -eq $port.InterfaceIndex | Select-Object -First 1
+        $result.Source = [ipaddress]$address.IPAddress
+        $result.AdapterGuid = $adapter.InterfaceGuid -as [guid]
+        $result.Name = $adapter.Name
+        $result.Wlan = $WlanInterfaces | Where-Object Guid -eq $result.AdapterGuid | Select-Object -First 1
+        $result.State = if ($result.Wlan -or [string]$adapter.NdisPhysicalMedium -match '802\.11|Wireless') { 'OtherWifi' } else { 'OtherNetwork' }
+        return $result
+    }
+    $result
 }
 
 function Invoke-CmccWifiConnect {

@@ -364,9 +364,9 @@ namespace CmccConnect
             string state=sample.Text("State"),auth=status.Text("Auth"),ssid=wifi.Text("Ssid");
             sidebarState.Text=ModeTitle;
             if(overviewHealth!=null)overviewHealth.Text=ModeTitle;
-            Field("network", (ssid==""?"Wi-Fi":ssid)+"  ·  "+Strings.State(fresh?sample.Text("Link"):""));
+            Field("network", (ssid==""?(wifi.Text("Name")==""?"网络":wifi.Text("Name")):ssid)+"  ·  "+Strings.State(fresh?sample.Text("Link"):""));
             string internet=state==""?(backendAlive && heartbeat.Text("Mode")=="Stopped"?"监测已停止":"公网状态未知"):Strings.State(state);
-            Field("internet",internet,state=="Online"?Good:state=="Portal"||state=="Partial"?Warn:state==""?Muted:Bad);
+            Field("internet",internet,state=="Online"?Good:state=="Portal"||state=="UnsupportedPortal"||state=="Partial"?Warn:state==""?Muted:Bad);
             UpdateActionState(fresh);
             Field("auth","校园网认证  ·  "+Strings.State(fresh?auth:""));
             Field("updated","最近采样 "+Strings.At(status.Map("Sample").Time("At"))+"  ·  "+(fresh?"有效":"等待有效采样"));
@@ -386,7 +386,7 @@ namespace CmccConnect
             }
             Field("configReceipt",SettingsApplied?"已应用 "+Strings.At(heartbeat.Time("ConfigAppliedAtUtc")):ModeTitle);
             Field("service",Strings.State(ray.Text("State")),ray.Text("State")=="Running"?Good:Warn);
-            Field("cloud","未知"); Field("proxy",Strings.State(sameWorker && heartbeat.Flag("Monitoring") && status.Time("ProxyAtUtc")>=cutoff &&
+            Field("cloud",ray.Text("State")=="NotInstalled"?"不适用":"未知"); Field("proxy",Strings.State(sameWorker && heartbeat.Flag("Monitoring") && status.Time("ProxyAtUtc")>=cutoff &&
                 Local.Fresh(status.Time("ProxyAtUtc"),now,70)?status.Text("Proxy"):""));
             Field("wifi",ssid); Field("adapter",wifi.Text("Model")); Field("iface",wifi.Text("Name"));
             Field("band",(wifi.Text("Band")==""?"未知":wifi.Text("Band"))+" / "+(wifi.Text("Channel")==""?"未知":wifi.Text("Channel")));

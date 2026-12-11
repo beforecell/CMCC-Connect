@@ -98,7 +98,12 @@ namespace CmccConnect
             {"Wifi","重新关联 Wi-Fi"},{"Dhcp","DHCP 续租"},{"TransportFailure","门户请求失败"},{"InteractiveForm","需人工验证"},
             {"PortalResponse","收到门户响应，等待外网验证"},{"HttpFailure","门户 HTTP 响应异常"},{"RedirectStopped","门户跳转已停止"}
         };
-        internal static string State(string key) { string result; return key != null && Names.TryGetValue(key, out result) ? result : "未知"; }
+        internal static string State(string key) { string result;
+            if (key == "OtherNetwork") return "有线或其他网络已连接";
+            if (key == "LinkOffline") return "没有可用网络接口";
+            if (key == "UnsupportedPortal") return "认证方式未支持 · 请手动认证";
+            if (key == "NotInstalled") return "未安装";
+            return key != null && Names.TryGetValue(key, out result) ? result : "未知"; }
         internal static string At(DateTimeOffset stamp, string format = "MM-dd HH:mm:ss") { return stamp == DateTimeOffset.MinValue ? "暂无" : stamp.ToLocalTime().ToString(format); }
         internal static string Number(double? value, string unit, string format = "0.0") { return value.HasValue ? value.Value.ToString(format) + unit : "—"; }
         internal static string Duration(double seconds)

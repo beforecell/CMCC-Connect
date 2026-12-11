@@ -70,6 +70,9 @@ function Read-CmccConfig {
             if (-not $value) {
                 $state = if ([IO.File]::Exists($current) -or [IO.File]::Exists($good)) { 'InvalidSafeDefaults' } else { 'Defaults' }
                 $value = [pscustomobject](New-CmccConfig)
+                if ([IO.File]::Exists((Join-Path $Directory 'portable.instance'))) {
+                    $value.AutoRecover = $false; $value.MaintainBypass = $false; $value.BackgroundAtLogon = $false
+                }
                 if ($state -eq 'InvalidSafeDefaults') { $value.AutoRecover = $false; $value.MaintainBypass = $false }
             }
         }
@@ -127,7 +130,7 @@ function Read-CmccProxyState {
 
 function Get-CmccRayState {
     $service = Get-Service -Name RayLinkService -ErrorAction SilentlyContinue
-    if (-not $service) { return [pscustomobject]@{ State = 'Unknown'; StartMode = 'Unknown'; ServicePid = $null; Watch = $null; Client = $null } }
+    if (-not $service) { return [pscustomobject]@{ State = 'NotInstalled'; StartMode = 'Unknown'; ServicePid = $null; Watch = $null; Client = $null } }
     $name = 'HKLM:\SYSTEM\CurrentControlSet\Services\RayLinkService'
     $type = (Get-ItemProperty -LiteralPath $name -Name Start -ErrorAction SilentlyContinue).Start
     $mode = switch ($type) { 2 { 'Auto' }; 3 { 'Manual' }; 4 { 'Disabled' }; default { 'Unknown' } }
@@ -189,12 +192,13 @@ function Get-CmccSample {
 
 function Get-CmccLinkDetail {
     param($Link)
-    $card = Get-CmccWindowsInterface
+    $card = if ($Link.AdapterGuid) { [Net.NetworkInformation.NetworkInterface]::GetAllNetworkInterfaces() | Where-Object { [guid]$_.Id -eq $Link.AdapterGuid } | Select-Object -First 1 }
+        else { Get-CmccWindowsInterface }
     $ip = $null
     try { if ($card) { $ip = $card.GetIPProperties() } } catch { $ip = $null }
     [ordered]@{
         Name = $Link.Name; Ssid = $Link.Wlan.Ssid; Model = $(if ($card) { $card.Description })
-        AdapterId = [string]$script:cmccAdapterGuid
+        AdapterId = if ($Link.AdapterGuid) { [string]$Link.AdapterGuid } else { [string]$script:cmccAdapterGuid }
         Band = $Link.Wlan.Band; Channel = $Link.Wlan.Channel; Signal = $Link.Wlan.Signal
         NegotiatedDown = $Link.Wlan.NegotiatedDown; NegotiatedUp = $Link.Wlan.NegotiatedUp
         IPv4 = @($ip.UnicastAddresses | Where-Object { $_.Address.AddressFamily -eq 'InterNetwork' } | ForEach-Object { $_.Address.ToString() })

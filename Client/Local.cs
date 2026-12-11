@@ -81,6 +81,7 @@ namespace CmccConnect
     {
         internal readonly string Root, Runtime;
         internal readonly bool Fixture;
+        internal readonly Portable PortableMode;
         internal readonly Setting[] Schema;
         internal readonly int Version;
         internal Guid CampusInterface
@@ -97,21 +98,46 @@ namespace CmccConnect
             new System.Text.RegularExpressions.Regex(@"^\d+\.\d+\.\d+-[a-f0-9]{12}$");
         internal const string TaskName = "CMCCConnect Watchdog";
         internal const string GuiRun = "CMCCConnectDesktop";
-        internal Local(string root, bool fixture = false)
+        internal Local(string root, bool fixture = false) : this(root, fixture, null) { }
+        internal Local(string root, bool fixture, Portable portable)
         {
-            Root = root; Runtime = Path.Combine(root, "runtime"); Fixture = fixture;
+            Root = root; Runtime = Path.Combine(root, "runtime"); Fixture = fixture; PortableMode = portable;
             string slot=Data.Read(Path.Combine(root,"active-package.json")).Text("Package");
-            string backend=PackageId.IsMatch(slot)?Path.Combine(root,"Packages",slot,"Backend"):root;
+            string backend=portable!=null?portable.Backend:PackageId.IsMatch(slot)?Path.Combine(root,"Packages",slot,"Backend"):root;
             var schema = Data.Read(Path.Combine(backend, "settings.schema.json"));
             Version = schema.Int("Version");
             Schema = schema.Items("Fields").Select(row => new Setting(Data.Object(row))).ToArray();
-            if (Version != 2 || Schema.Length == 0) throw new InvalidDataException("缺少有效的 CMCC Connect 1.0.1 配置架构。");
+            if (Version != 2 || Schema.Length == 0) throw new InvalidDataException("缺少有效的 CMCC Connect 配置架构。");
+            if (portable != null)
+            {
+                Directory.CreateDirectory(Runtime);
+                using (LockConfig())
+                {
+                    string current = Path.Combine(Root, "config.json");
+                    string backup = Path.Combine(Root, "config.good.json");
+                    bool initial = !File.Exists(current) && !File.Exists(backup);
+                    if (initial)
+                    {
+                        var safe = Defaults();
+                        safe["Revision"] = Guid.NewGuid().ToString("N");
+                        Data.Write(current, safe);
+                        Data.Write(backup, safe);
+                    }
+                    portable.Log("configuration", initial ? "initialized" : "existing");
+                }
+            }
         }
         internal Dictionary<string, object> Defaults()
         {
             var values = Schema.ToDictionary(field => field.Key, field => field.Default);
             values["Version"] = Version;
             values["Revision"] = new string('0',32);
+            if (PortableMode != null)
+            {
+                values["AutoRecover"] = false;
+                values["BackgroundAtLogon"] = false;
+                values["MaintainBypass"] = false;
+            }
             return values;
         }
         internal string Validate(Dictionary<string, object> values)
@@ -232,19 +258,25 @@ namespace CmccConnect
             var info=ReadTask();
             return info.Describe(null,DateTimeOffset.Now,60);
         }
-        internal static TaskObservation ReadTask()
+        internal TaskObservation ReadOwnTask()
+        {
+            return ObserveTask(PortableMode == null ? TaskName : PortableMode.TaskName);
+        }
+        internal static TaskObservation ReadTask() { return ObserveTask(TaskName); }
+        private static TaskObservation ObserveTask(string name)
         {
             try
             {
-                dynamic task=TaskFolder().GetTask(TaskName);
+                dynamic task=TaskFolder().GetTask(name);
                 DateTime when=task.LastRunTime;
                 return new TaskObservation {Known=true,Enabled=task.Enabled,Result=task.LastTaskResult,
                     Last=when.Year<2000?DateTimeOffset.MinValue:new DateTimeOffset(when)};
             }
             catch(Exception) { return new TaskObservation(); }
         }
-        private static void ChangeTask(bool enabled, int seconds)
+        private void ChangeTask(bool enabled, int seconds)
         {
+            if (PortableMode != null) { SetPortableTask(enabled, seconds); return; }
             dynamic folder = TaskFolder();
             dynamic task = folder.GetTask(TaskName);
             dynamic definition = task.Definition;
@@ -259,23 +291,82 @@ namespace CmccConnect
             if (!found) throw new InvalidOperationException("看门狗缺少定时触发器。");
             folder.RegisterTaskDefinition(TaskName, definition, 4, null, null, 3, null);
         }
-        private static void SetGuiStartup(bool enabled)
+        private void SetGuiStartup(bool enabled)
         {
             using (RegistryKey run = Registry.CurrentUser.CreateSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run"))
             {
-                if (enabled) run.SetValue(GuiRun, "\"" + System.Reflection.Assembly.GetExecutingAssembly().Location + "\" --tray");
-                else run.DeleteValue(GuiRun, false);
+                string key = PortableMode != null ? PortableMode.RunName : GuiRun;
+                if (enabled) run.SetValue(key, "\"" + System.Reflection.Assembly.GetExecutingAssembly().Location + "\" --tray");
+                else run.DeleteValue(key, false);
             }
+        }
+        internal void RemovePortableIntegration()
+        {
+            using (LockConfig())
+            {
+                var current = ReadConfig();
+                SetPortableTask(false, current.Int("WatchdogSec"));
+                SetGuiStartup(false);
+                current["BackgroundAtLogon"] = false;
+                current["GuiAtLogon"] = false;
+                current["Revision"] = Guid.NewGuid().ToString("N");
+                Data.Write(Path.Combine(Root, "config.json"), current);
+            }
+        }
+
+        private void SetPortableTask(bool enabled, int seconds)
+        {
+            dynamic folder = TaskFolder();
+            string name = PortableMode.TaskName;
+            if (!enabled)
+            {
+                if (ObserveTask(name).Known) folder.DeleteTask(name, 0);
+                return;
+            }
+            dynamic service = Activator.CreateInstance(Type.GetTypeFromProgID("Schedule.Service"));
+            service.Connect();
+            dynamic task = service.NewTask(0);
+            task.RegistrationInfo.Description = "CMCC Connect Portable watchdog";
+            using (var identity = System.Security.Principal.WindowsIdentity.GetCurrent())
+                task.Principal.UserId = identity.User.Value;
+            task.Principal.LogonType = 3;
+            task.Principal.RunLevel = 0;
+            task.Settings.MultipleInstances = 2;
+            task.Settings.DisallowStartIfOnBatteries = false;
+            task.Settings.StopIfGoingOnBatteries = false;
+            task.Settings.StartWhenAvailable = true;
+            task.Settings.ExecutionTimeLimit = "PT30S";
+            dynamic logon = task.Triggers.Create(9);
+            logon.UserId = task.Principal.UserId;
+            dynamic periodic = task.Triggers.Create(1);
+            periodic.StartBoundary = DateTime.Now.AddMinutes(1).ToString("yyyy-MM-ddTHH:mm:ss", CultureInfo.InvariantCulture);
+            periodic.Repetition.Interval = "PT" + (seconds / 60).ToString(CultureInfo.InvariantCulture) + "M";
+            dynamic program = task.Actions.Create(0);
+            program.Path = System.Reflection.Assembly.GetExecutingAssembly().Location;
+            program.Arguments = "--portable-guard";
+            program.WorkingDirectory = Portable.Location;
+            folder.RegisterTaskDefinition(name, task, 6, null, null, 3, null);
+        }
+        internal void RepairPortableIntegration()
+        {
+            var current = ReadConfig();
+            if (current.Flag("BackgroundAtLogon")) SetPortableTask(true, current.Int("WatchdogSec"));
+            if (current.Flag("GuiAtLogon")) SetGuiStartup(true);
         }
         internal void RequestCheck(bool start)
         {
             Data.Write(Path.Combine(Runtime, "check-request.json"), new { Id = Guid.NewGuid().ToString("N"), AtUtc = DateTime.UtcNow.ToString("o") });
-            if (start && !Fixture) StartScript("CMCC-Watchdog.ps1", "-OnEnable").Dispose();
+            if (start && !Fixture)
+            {
+                if (PortableMode == null) StartScript("CMCC-Watchdog.ps1", "-OnEnable").Dispose();
+                else System.Threading.Tasks.Task.Run(() => PortableMode.StartGuard(this, true));
+            }
         }
         internal Process StartScript(string name, string arguments = "")
         {
             var info = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, @"WindowsPowerShell\v1.0\powershell.exe"));
-            info.Arguments = "-NoLogo -NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -WindowStyle Hidden -File \"" + Path.Combine(Root, name) + "\" " + arguments;
+            info.Arguments = "-NoLogo -NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -WindowStyle Hidden -File \"" + Path.Combine(PortableMode == null ? Root : PortableMode.Backend, name) + "\" " + arguments;
+            if (PortableMode != null) info.Arguments += " -DataRoot \"" + Root + "\"";
             info.CreateNoWindow = true; info.UseShellExecute = false; info.WindowStyle = ProcessWindowStyle.Hidden;
             return Process.Start(info);
         }

@@ -1,0 +1,68 @@
+name: Windows portable build
+on:
+  pull_request:
+  push:
+    branches: [main, 'release/**']
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-2022
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check release inputs
+        shell: pwsh
+        run: python Scripts/Test-Publish.py --history
+      - name: Core network regression
+        shell: powershell
+        run: ./Tests/Test-CmccCore.ps1 -ModulePath ./Backend/Cmcc-Network.ps1
+      - name: Build portable ZIP
+        shell: powershell
+        run: ./Scripts/Build-Portable.ps1 -OutputDirectory artifacts -Commit $env:GITHUB_SHA
+      - name: Verify unpacked package
+        shell: pwsh
+        run: |
+          $zip=(Get-ChildItem artifacts -Filter '*.zip').FullName
+          python Scripts/Test-Publish.py --zip $zip
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          & powershell.exe -NoProfile -NonInteractive -STA -File Tests/Test-Portable.ps1 -Zip $zip -WorkDirectory $env:RUNNER_TEMP -ResultPath artifacts/portable-test.json
+          exit $LASTEXITCODE
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: windows-x64-portable
+          path: artifacts
+          if-no-files-found: error
+  release:
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: windows
+    runs-on: windows-2022
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: windows-x64-portable
+          path: artifacts
+      - name: Publish verified package
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $zip = Get-Item -LiteralPath "artifacts/CMCC-Connect-$env:GITHUB_REF_NAME-win-x64-portable.zip"
+          $sha = $zip.FullName + '.sha256'
+          $expected = ((Get-Content $sha -Raw) -split '\s+')[0]
+          if ((Get-FileHash $zip.FullName).Hash -ne $expected) { throw 'Artifact hash mismatch' }
+          gh release create $env:GITHUB_REF_NAME $zip.FullName $sha --verify-tag --title "CMCC Connect $env:GITHUB_REF_NAME" --notes-file Docs/Portable.md --generate-notes
+          exit $LASTEXITCODE

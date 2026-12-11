@@ -65,7 +65,7 @@ namespace CmccConnect
                 cases["OlderWindowsEvidenceHasNoCoverage"] = legacy.Faults.Any(f=>f.Kind=="NcsiPortal" && f.Seconds==62 && f.Verified) &&
                     legacy.Offline==sleep.Offline && legacy.Coverage==sleep.Coverage;
                 var defaults=app.Defaults();
-                cases["DefaultSettingsAndVersion"] = app.Validate(defaults)==null && defaults.Int("NormalSec")==30 && defaults.Flag("AutoRecover") && !defaults.Flag("RayRecover");
+                cases["DefaultSettingsAndVersion"] = app.Validate(defaults)==null && defaults.Int("NormalSec")==30 && defaults.Flag("AutoRecover") == (app.PortableMode == null) && !defaults.Flag("RayRecover");
                 defaults["NormalSec"]=0;cases["InvalidIntervalRejected"]=app.Validate(defaults)!=null;
                 defaults["NormalSec"]=30;defaults["Version"]=20;cases["NewerSchemaRejected"]=app.Validate(defaults)!=null;
                 cases["ProductionAndSyntheticSeparated"] = Sample.Read(new Dictionary<string,object>{{"Source","Observe"}})==null &&
