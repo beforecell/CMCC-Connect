@@ -30,6 +30,12 @@ jobs:
       - name: Core network regression
         shell: powershell
         run: ./Tests/Test-CmccCore.ps1 -ModulePath ./Backend/Cmcc-Network.ps1
+      - name: Portal recovery and retry limits
+        shell: powershell
+        run: |
+          ./Tests/Test-ConfigDeployment.ps1 -ResultPath (Join-Path $env:RUNNER_TEMP 'config-tests.json')
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          ./Tests/Test-DaemonIntegration.ps1 -WorkDirectory $env:RUNNER_TEMP
       - name: Build portable ZIP
         shell: powershell
         run: ./Scripts/Build-Portable.ps1 -OutputDirectory artifacts -Commit $env:GITHUB_SHA

@@ -45,6 +45,24 @@ $cases.PortalAttemptPersists=(Start-CmccPortalAttempt $policyPath $portal $now) 
 $portal.Mode='Interactive'
 Write-CmccRuntime $policyPath $portal
 $cases.InteractiveSurvivesReload=-not (Test-CmccPortalDue (Get-CmccPortalLedger $policyPath) $now.AddHours(6))
+$cases.NoBrowserBeforePortalResponse = -not (Test-CmccBrowserDue $portal $now)
+$portal.Last='InteractiveForm'
+function Open-CmccBrowser { param([switch]$Simulation) if (-not $Simulation) { throw 'Expected isolated handoff' } }
+$cases.InteractiveCanOpenOnce = (Request-CmccBrowser $policyPath $portal $now -Simulation) -eq 'BrowserDispatched'
+$portal = Get-CmccPortalLedger $policyPath
+$cases.InteractiveNeverReopens = -not (Test-CmccBrowserDue $portal $now.AddHours(6))
+$portal.Mode='Exhausted'
+$portal.Last='PortalResponse'
+$portal.Attempts=4
+$cases.NoRepeatBeforeCooldown = -not (Test-CmccBrowserDue $portal $now.AddMinutes(14))
+$cases.ExhaustedBrowserRetry = (Request-CmccBrowser $policyPath $portal $now.AddMinutes(15) -Simulation) -eq 'BrowserDispatched'
+$cases.BrowserLimitSurvivesRestart = -not (Test-CmccBrowserDue (Get-CmccPortalLedger $policyPath) $now.AddDays(1))
+$legacyPortal = [pscustomobject]@{Mode='Exhausted'; Last='PortalResponse'; Attempts=4; NextUtc=''; UpdatedAt=''}
+$cases.OldExhaustedLedgerCanRecover = Test-CmccBrowserDue $legacyPortal $now
+function Open-CmccBrowser { param([switch]$Simulation) throw 'Simulated Windows association failure' }
+$cases.LaunchFailureRecorded = (Request-CmccBrowser $policyPath $legacyPortal $now -Simulation) -eq 'BrowserFailed'
+$cases.LaunchFailureBackoff = -not (Test-CmccBrowserDue $legacyPortal $now.AddSeconds(59)) -and
+    (Test-CmccBrowserDue $legacyPortal $now.AddSeconds(60))
 
 $main=Join-Path $root 'CMCC-Daemon.ps1'
 $new=Join-Path $root 'Open-CmccPortal.ps1'

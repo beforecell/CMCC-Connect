@@ -81,7 +81,9 @@ namespace CmccConnect
             {"WorkerExited","监测进程退出"},{"HeartbeatLate","后台心跳超时"},{"StoppedUnresponsiveWorker","Watchdog 回收无响应后台"},
             {"WorkerPlannedExit","计划内结束监测进程"},
             {"Mixed","异常状态发生变化"},{"MonitoringStopped","监测停止"},{"PortalExhausted","静默认证次数已达上限"},
-            {"PortalVerified","认证后独立公网复测通过"},{"PowerRequest","无人值守电源请求"},{"Active","系统保持唤醒请求已生效"},
+            {"PortalBrowser","浏览器认证入口"},{"BrowserDispatched","已请求打开页面，等待公网复测"},
+            {"BrowserFailed","浏览器启动失败，请手动打开认证入口"},
+            {"PortalVerified","独立公网复测通过"},{"PowerRequest","无人值守电源请求"},{"Active","系统保持唤醒请求已生效"},
             {"Reacquiring","唤醒后重新申请"},{"PowerOff","未请求防空闲睡眠"},
             {"Launching","正在启动后台"},{"Backoff","启动退避中"},{"Failed","请求失败"},{"Grace","启动或唤醒宽限"},
             {"WorkerAfterBoot","Windows 重启后恢复后台"},{"WindowsBoot","Windows 启动"},
@@ -269,7 +271,9 @@ namespace CmccConnect
                     break;
                 case "RayLinkStart": note = "Windows 服务启动请求退出码 " + data.Int("ExitCode"); break;
                 case "ConfigLoaded": note = data.Text("State") == "Recovered" ? "已从最近有效配置恢复" : data.Text("State") == "InvalidSafeDefaults" ? "配置损坏，使用保守值" : "正常检测间隔 " + data.Int("NormalSec") + " 秒"; break;
-                case "PortalVerified": note="自动请求 "+data.Int("Attempts")+" 次，后续外网探测确认恢复"; break;
+                case "PortalVerified":
+                    note="静默访问 "+data.Int("Attempts")+" 次，浏览器请求 "+data.Int("BrowserAttempts")+" 次，后续公网复测通过";
+                    break;
                 case "PowerRequest": note=Strings.State(data.Text("State")); break;
             }
             string component = row.Text("Component");

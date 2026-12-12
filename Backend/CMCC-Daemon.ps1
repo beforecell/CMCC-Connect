@@ -111,6 +111,13 @@ function Invoke-CmccRecovery {
                 $result = Invoke-CmccNative 'ipconfig.exe' ('/renew "{0}"' -f $fresh.Name) 12
                 $data = @{ ExitCode = $result.ExitCode; Ms = $result.Ms }
             }
+            'PortalBrowser' {
+                if ($fresh.State -ne 'Associated' -or -not $fresh.Source.Equals($Link.Source) -or
+                    $Observation.State -ne 'Portal' -or -not (Get-CmccPortalUri $Observation.Portal.AbsoluteUri -Initial)) { return }
+                $result = Request-CmccBrowser $portalPath $Portal ([datetime]::UtcNow) -Simulation:$Fixture
+                if (-not $result) { return }
+                $data = @{ Result=$result; Attempt=$Portal.BrowserAttempts; VerifyPending=$true; Mode=$Portal.Mode }
+            }
             'Portal' {
                 if ($fresh.State -ne 'Associated' -or -not $fresh.Source.Equals($Link.Source)) { return }
                 if (-not (Start-CmccPortalAttempt $portalPath $Portal ([datetime]::UtcNow))) { return }
@@ -151,7 +158,7 @@ try {
     $heartbeat = @{
         Pid = $PID; StartUtcTicks = $process.StartTime.ToUniversalTime().Ticks
         Session = $process.SessionId; State = 'Starting'; Enabled = $false; ObserveOnly = [bool]$ObserveOnly
-        Version = '1.0.1'; ConfigRevision=''; Mode='Pending'; Monitoring=$false; PowerRequest='Off'
+        Version = '1.0.5'; ConfigRevision=''; Mode='Pending'; Monitoring=$false; PowerRequest='Off'
     }
     $heartbeat.AtUtc = [datetime]::UtcNow.ToString('o')
     Write-CmccRuntime $heartbeatPath $heartbeat
@@ -340,12 +347,18 @@ try {
                     $now = [datetime]::UtcNow
                     $heartbeat.State = $observation.State
                     if ($observation.State -eq 'Online' -and $portal.Attempts -gt 0) {
-                        Write-CmccLog $runtime 'monitor' 'PortalVerified' @{ Attempts=$portal.Attempts; Last=$portal.Last }
+                        Write-CmccLog $runtime 'monitor' 'PortalVerified' @{ Attempts=$portal.Attempts; Last=$portal.Last; BrowserAttempts=[int]$portal.BrowserAttempts }
                         [IO.File]::Delete($portalPath)
                         $portal = Get-CmccPortalLedger $portalPath
                     }
                     $portalDeferred = $observation.State -eq 'Portal' -and -not (Test-CmccPortalDue $portal $now)
-                    $action = Get-CmccRecoveryAction $policy $observation.State $now $link.Dhcp ($link.Alternate -or $now -lt $manualUntil -or -not $enabled -or $portalDeferred) $config.ConfirmCount
+                    $defer = $link.Alternate -or $now -lt $manualUntil -or -not $enabled
+                    $browserDue = $observation.State -eq 'Portal' -and (Test-CmccBrowserDue $portal $now)
+                    $action = Get-CmccRecoveryAction $policy $observation.State $now $link.Dhcp ($defer -or $portalDeferred -or $browserDue) $config.ConfirmCount
+                    if ($browserDue -and -not $defer -and $policy.Count -ge $config.ConfirmCount -and
+                        ($now - $policy.Since).TotalSeconds -ge 4) {
+                        $action = 'PortalBrowser'
+                    }
                     $auth = switch ($observation.State) {
                         'Portal' { if ($portal.Mode -eq 'Interactive') { 'InteractiveRequired' } elseif ($portal.Mode -eq 'Exhausted') { 'PortalExhausted' } else { 'PortalDetected' } }
                         'Online' { 'NoPortalObserved' }

@@ -17,8 +17,8 @@ if(-not $BuildPath){
     if(-not (Test-Path -LiteralPath (Join-Path $BuildPath 'CMCC Connect.exe'))){$BuildPath=Join-Path $ProjectPath 'build'}
 }
 $binary=Join-Path $BuildPath 'CMCC Connect.exe'
-$version='1.0.4'
-$backendVersion='1.0.1'
+$version='1.0.5'
+$backendVersion='1.0.5'
 $launcher=Join-Path $BuildPath 'CMCC-Watchdog-Launcher.exe'
 if(-not [IO.File]::Exists($launcher) -or -not [IO.File]::Exists("$binary.config")){throw 'The matching client configuration and silent Watchdog launcher are required.'}
 if(-not (Test-Path -LiteralPath $binary -PathType Leaf) -or

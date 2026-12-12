@@ -6,7 +6,7 @@ $ErrorActionPreference='Stop'
 $runtime=Join-Path $DataRoot 'runtime'
 $null=[IO.Directory]::CreateDirectory($runtime)
 $guard=$null
-$status=@{ AtUtc=[datetime]::UtcNow.ToString('o'); State='Starting'; Worker=0; Version='1.0.1' }
+$status=@{ AtUtc=[datetime]::UtcNow.ToString('o'); State='Starting'; Worker=0; Version='1.0.5' }
 $statePath=Join-Path $runtime 'watchdog.json'
 $heartPath=Join-Path $runtime 'heartbeat.json'
 $daemon=Join-Path $PSScriptRoot 'CMCC-Daemon.ps1'

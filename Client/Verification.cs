@@ -15,7 +15,9 @@ namespace CmccConnect
             var from=now.AddHours(-hours);
             var live=new BackgroundData(app).Read(from,now,true);
             var installed=Data.Read(Path.Combine(app.Root,"desktop-install.json")).Time("InstalledAt");
-            var samples=live.Samples.Where(s=>s.Version=="1.0.1").ToList();
+            string backend = Data.Read(Path.Combine(app.Runtime,"heartbeat.json")).Text("Version");
+            if (backend == "") backend = live.Samples.Select(s => s.Version).LastOrDefault() ?? "";
+            var samples=live.Samples.Where(s=>s.Version==backend).ToList();
             var events=live.Events.Where(e=>installed==DateTimeOffset.MinValue || e.At>=installed).ToList();
             var report=new Report(from,now,samples,events);
             var memory=samples.Where(s=>s.Memory.HasValue).Select(s=>s.Memory.Value).ToArray();
@@ -25,7 +27,7 @@ namespace CmccConnect
             long bytes=Directory.Exists(app.Runtime)?Directory.GetFiles(app.Runtime,"*.jsonl").Sum(f=>new FileInfo(f).Length):0;
             Data.Write(path,new
             {
-                Version="1.0.1", RequestedHours=hours, Checked=now.ToString("o"),
+                Version=backend, RequestedHours=hours, Checked=now.ToString("o"),
                 First=samples.Count==0?null:samples[0].At.ToLocalTime().ToString("o"),
                 Last=samples.Count==0?null:samples.Last().At.ToLocalTime().ToString("o"),
                 ObservedWindowReached=installed!=DateTimeOffset.MinValue && installed<=from && samples.Count>1 && samples[0].At<=from.AddSeconds(60),

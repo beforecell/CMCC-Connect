@@ -178,7 +178,7 @@ function Get-CmccSample {
     }
     $latencyTarget = if ($null -ne $latency) { ($hits | Where-Object { $_.Verified -and $_.FirstByte -eq $latency } | Select-Object -First 1).Target }
     [pscustomobject]@{
-        At=$Now.ToString('o'); Every=$Interval; Pid=$PID; Source=$Dataset; Version='1.0.1'
+        At=$Now.ToString('o'); Every=$Interval; Pid=$PID; Source=$Dataset; Version='1.0.5'
         ClockMs = [math]::Floor([Diagnostics.Stopwatch]::GetTimestamp() * 1000.0 / [Diagnostics.Stopwatch]::Frequency)
         Threads = $Process.Threads.Count
         State = $Observation.State; Link = $Link.State; Detail = $Link.Detail
@@ -233,6 +233,46 @@ function Start-CmccPortalAttempt {
     $Ledger.UpdatedAt = $Now.ToString('o')
     Write-CmccRuntime $Path $Ledger
     $true
+}
+
+function Test-CmccBrowserDue {
+    param($Ledger, [datetime]$Now)
+    if ($Ledger.Attempts -lt 1 -or $Ledger.Last -notin @('PortalResponse','InteractiveForm')) { return $false }
+    $count = [int]$Ledger.BrowserAttempts
+    if ($count -eq 0) { return $true }
+    if ($count -ne 1) { return $false }
+    $previous = $Ledger.BrowserAtUtc -as [datetime]
+    if (-not $previous) { return $false }
+    $age = ($Now - $previous.ToUniversalTime()).TotalSeconds
+    if ($Ledger.BrowserResult -eq 'BrowserFailed') { return $age -ge 60 }
+    # A visible interactive form needs the user. Never keep reopening it.
+    $Ledger.Mode -eq 'Exhausted' -and $age -ge 900
+}
+
+function Open-CmccBrowser {
+    param([switch]$Simulation)
+    if ($Simulation) { throw 'Fixture cannot launch a real browser.' }
+    # Ask the network for a fresh redirect. Never pass the portal query to the shell.
+    Start-Process -FilePath 'http://www.msftconnecttest.com/redirect' -ErrorAction Stop
+}
+
+function Request-CmccBrowser {
+    param([string]$Path, $Ledger, [datetime]$Now, [switch]$Simulation)
+    if (-not (Test-CmccBrowserDue $Ledger $Now)) { return }
+    # Limit duplicate tabs even if the worker exits during the handoff.
+    $count = [int]$Ledger.BrowserAttempts + 1
+    $Ledger | Add-Member -NotePropertyName BrowserAttempts -NotePropertyValue $count -Force
+    $Ledger | Add-Member -NotePropertyName BrowserAtUtc -NotePropertyValue $Now.ToString('o') -Force
+    $Ledger | Add-Member -NotePropertyName BrowserResult -NotePropertyValue 'BrowserRequested' -Force
+    Write-CmccRuntime $Path $Ledger
+    try {
+        Open-CmccBrowser -Simulation:$Simulation
+        $Ledger.BrowserResult = 'BrowserDispatched'
+    } catch {
+        $Ledger.BrowserResult = 'BrowserFailed'
+    }
+    Write-CmccRuntime $Path $Ledger
+    $Ledger.BrowserResult
 }
 
 function Add-CmccSample {

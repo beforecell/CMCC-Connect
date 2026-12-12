@@ -1,5 +1,7 @@
 # CMCC Connect Windows x64 便携版
 
+1.0.5 新增江苏移动门户的浏览器处理。启用自动恢复时，若静默访问后仍确认门户，后台会请求默认浏览器打开 Windows 联网入口，由浏览器处理正常跳转。遇到验证码、账号确认或服务条款时需要本人操作。每次故障最多两次浏览器请求，已识别的交互表单在成功请求打开后不会自动重开。后台持续探测，仅在公网复测通过后记录恢复。
+
 1. 从 [GitHub Releases](https://github.com/beforecell/CMCC-Connect/releases/latest) 下载文件名以 `-win-x64-portable.zip` 结尾的文件及 SHA-256 校验。GitHub 自动列出的 Source code ZIP 面向开发者。
 2. 校验 ZIP 后，完整解压到当前 Windows 用户有写权限的常用目录。双击根目录里的 **CMCC Connect.exe**。
 3. 第一次打开会在旁边创建 `Data`，保存独立的配置和历史。后台会开始探测，不需要事先安装脚本。校园网自动恢复、Windows 登录自启、代理维护和防止空闲睡眠默认关闭。

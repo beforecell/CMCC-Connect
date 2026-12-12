@@ -32,7 +32,7 @@ function Invoke-CmccWifiConnect {
 function Invoke-CmccHttp {
     param([uri]$Uri, [ipaddress]$Source, [int]$TimeoutSec)
     if (-not $Source.Equals([ipaddress]'192.0.2.11')) { throw 'Unexpected fixture source' }
-    $portalPending = $script:testMode -eq 'Portal' -and -not (Test-Path -LiteralPath $script:recoveredFlag)
+    $portalPending = $script:testMode -in @('Portal','Browser') -and -not (Test-Path -LiteralPath $script:recoveredFlag)
     $reply = @{ ExitCode = 0; Status = 204; Location = ''; Body = ''; Ms = 1 }
     switch ($Uri.Host) {
         'www.msftconnecttest.com' {
@@ -41,7 +41,7 @@ function Invoke-CmccHttp {
         }
         'wlan.jsyd139.com' {
             if (-not $portalPending) { throw 'Unexpected fixture authentication' }
-            [IO.File]::WriteAllText($script:recoveredFlag, 'simulated')
+            if ($script:testMode -eq 'Portal') { [IO.File]::WriteAllText($script:recoveredFlag, 'simulated') }
             $reply.Status = 200
             $reply.Body = 'simulated portal return'
         }
@@ -52,12 +52,17 @@ function Invoke-CmccHttp {
 $telemetry = @'
 
 function Get-CmccWindowsInterface {}
+function Open-CmccBrowser {
+    param([switch]$Simulation)
+    if (-not $Simulation -or $script:testMode -ne 'Browser') { throw 'Unexpected browser handoff' }
+    [IO.File]::WriteAllText($script:recoveredFlag, 'simulated browser completed')
+}
 function Read-CmccProxyState { 'Unknown' }
 function Get-CmccRayState { [pscustomobject]@{ State='Unknown'; StartMode='Unknown'; ServicePid=$null; Watch=$null; Client=$null } }
 '@
 $processes = @()
 try {
-    foreach ($mode in @('Wifi','Dhcp','Portal')) {
+    foreach ($mode in @('Wifi','Dhcp','Portal','Browser')) {
         $dir = Join-Path $fixtureRoot $mode
         if (Test-Path -LiteralPath $dir) { throw 'Use a fresh fixture directory' }
         $null = [IO.Directory]::CreateDirectory($dir)
@@ -85,9 +90,16 @@ try {
             $first = $records | Where-Object Event -eq 'Probe' | Select-Object -First 1
             $attempt = $records | Where-Object Event -eq 'ReconnectAttempt' | Select-Object -First 1
             $verified = $records | Where-Object Event -eq 'InternetRecovered' | Select-Object -First 1
-            if ($first -and $attempt -and $verified -and $attempt.Data.Action -eq $run.Scenario -and -not ($records.Event -contains 'ProbeError')) {
+            $expected = if ($run.Scenario -eq 'Browser') { 'Portal' } else { $run.Scenario }
+            $handoffs = @($records | Where-Object { $_.Event -eq 'ReconnectResult' -and $_.Data.Action -eq 'PortalBrowser' })
+            $properHandoff = if ($run.Scenario -eq 'Browser') {
+                $handoffs.Count -eq 1 -and $handoffs[0].Data.Result -eq 'BrowserDispatched' -and
+                    $verified -and ([datetimeoffset]$verified.Time -gt [datetimeoffset]$handoffs[0].Time)
+            } else { $handoffs.Count -eq 0 }
+            if ($first -and $attempt -and $verified -and $attempt.Data.Action -eq $expected -and $properHandoff -and -not ($records.Event -contains 'ProbeError')) {
                 [pscustomobject]@{
                     Scenario = $run.Scenario; Passed = $true; Initial = $first.Data.Internet
+                    BrowserRequests = $handoffs.Count
                     AttemptSeconds = [Math]::Round((([datetimeoffset]$attempt.Time) - ([datetimeoffset]$first.Time)).TotalSeconds, 2)
                     VerifiedSeconds = [Math]::Round((([datetimeoffset]$verified.Time) - ([datetimeoffset]$first.Time)).TotalSeconds, 2)
                     Mode = 'Simulated interfaces, real daemon process'

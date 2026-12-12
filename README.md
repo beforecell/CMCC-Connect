@@ -1,10 +1,10 @@
-# CMCC Connect 1.0.4
+# CMCC Connect 1.0.5
 
 Windows 11 校园网客户端。WPF 界面和 PowerShell 5.1 监测进程独立运行，关闭界面不影响后台。提供实时状态、网络质量、历史统计、故障中心、无人值守信息和设置。
 
 ## 下载和启动
 
-从 [GitHub Releases](https://github.com/beforecell/CMCC-Connect/releases/latest) 下载 **CMCC-Connect-v1.0.4-win-x64-portable.zip** 和 SHA-256 清单。校验后完整解压，双击目录根部的 **CMCC Connect.exe**。GitHub 自动生成的 Source code ZIP 面向开发者。使用细节、兼容性、升级与兼容性诊断见 [便携版使用说明](Docs/Portable.md)。
+从 [GitHub Releases](https://github.com/beforecell/CMCC-Connect/releases/latest) 下载 **CMCC-Connect-v1.0.5-win-x64-portable.zip** 和 SHA-256 清单。校验后完整解压，双击目录根部的 **CMCC Connect.exe**。GitHub 自动生成的 Source code ZIP 面向开发者。使用细节、兼容性、升级与兼容性诊断见 [便携版使用说明](Docs/Portable.md)。
 
 要求 Windows 11 x64、系统 .NET Framework 4.8（或更新版本）、Windows PowerShell 5.1 和系统 curl。便携模式以普通用户启动，首次运行默认只监测，把数据写入解压目录的 `Data`。管理员部署、旧安装和回滚脚本仍留在源码中。
 
@@ -36,7 +36,7 @@ Windows 11 校园网客户端。WPF 界面和 PowerShell 5.1 监测进程独立�
 
 - **设置** 区分自动恢复、临时暂停、仅监测和停止监测。启用托盘时，关闭按钮会将窗口收起。左键单击托盘图标可重新打开主窗口，右键可打开菜单。退出图形界面不停止监测。
 - **远控可靠性** 显示系统启动、睡眠、唤醒、当前超时和 RayLink 本机服务。云端可达需要远端验证。
-- 1.0.4 客户端继续使用已经验证过的 1.0.1 后台。前后端版本可在设置的关于软件中分别查看。
+- 开启自动恢复后，江苏移动门户在静默访问后仍拦截公网时，后台将请求默认浏览器打开 Windows 联网入口，并独立复测。前后端版本可在设置的关于软件中分别查看。
 - `Scripts\Stability.ps1 -Hours 24` 与 `-Hours 72` 读取当前版本的采样，每次报告实际有效时长、覆盖率和资源趋势。
 - `Scripts\Rollback.ps1 -Preview` 可预览离线回滚。如果无法连接 GitHub，也可直接运行 `%LOCALAPPDATA%\CMCCConnect\Rollback\previous\Restore-Offline.ps1`。需要卸载时先执行 `Scripts\Uninstall.ps1 -Preview`。
 
