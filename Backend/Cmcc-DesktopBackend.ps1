@@ -178,7 +178,7 @@ function Get-CmccSample {
     }
     $latencyTarget = if ($null -ne $latency) { ($hits | Where-Object { $_.Verified -and $_.FirstByte -eq $latency } | Select-Object -First 1).Target }
     [pscustomobject]@{
-        At=$Now.ToString('o'); Every=$Interval; Pid=$PID; Source=$Dataset; Version='1.0.6'
+        At=$Now.ToString('o'); Every=$Interval; Pid=$PID; Source=$Dataset; Version='1.0.7'
         ClockMs = [math]::Floor([Diagnostics.Stopwatch]::GetTimestamp() * 1000.0 / [Diagnostics.Stopwatch]::Frequency)
         Threads = $Process.Threads.Count
         State = $Observation.State; Link = $Link.State; Detail = $Link.Detail
@@ -203,8 +203,8 @@ function Get-CmccLinkDetail {
         NegotiatedDown = $Link.Wlan.NegotiatedDown; NegotiatedUp = $Link.Wlan.NegotiatedUp
         IPv4 = @($ip.UnicastAddresses | Where-Object { $_.Address.AddressFamily -eq 'InterNetwork' } | ForEach-Object { $_.Address.ToString() })
         IPv6 = @($ip.UnicastAddresses | Where-Object { $_.Address.AddressFamily -eq 'InterNetworkV6' } | ForEach-Object { $_.Address.ToString() })
-        Gateways = @($ip.GatewayAddresses | ForEach-Object { $_.Address.ToString() })
-        Dns = @($ip.DnsAddresses | ForEach-Object { $_.ToString() })
+        Gateways = @($ip.GatewayAddresses | Where-Object { $_.Address } | ForEach-Object { $_.Address.ToString() })
+        Dns = @($ip.DnsAddresses | Where-Object { $_ } | ForEach-Object { $_.ToString() })
     }
 }
 
@@ -246,7 +246,8 @@ function Test-CmccBrowserDue {
     $previous = $Ledger.BrowserAtUtc -as [datetime]
     if (-not $previous) { return $false }
     $age = ($Now - $previous.ToUniversalTime()).TotalSeconds
-    if ($Ledger.BrowserResult -eq 'BrowserFailed') { return $age -ge 60 }
+    # BrowserRequested can survive a worker exit between reserving and dispatching.
+    if ($Ledger.BrowserResult -in @('BrowserFailed','BrowserRequested')) { return $age -ge 60 }
     # A visible interactive form needs the user. Never keep reopening it.
     -not $BrowserOnly -and $Ledger.Mode -eq 'Exhausted' -and $age -ge 900
 }

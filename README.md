@@ -1,10 +1,10 @@
-# CMCC Connect 1.0.6
+# CMCC Connect 1.0.7
 
 Windows 11 校园网客户端。WPF 界面和 PowerShell 5.1 监测进程独立运行，关闭界面不影响后台。提供实时状态、网络质量、历史统计、故障中心、无人值守信息和设置。
 
 ## 下载和启动
 
-从 [GitHub Releases](https://github.com/beforecell/CMCC-Connect/releases/latest) 下载 **CMCC-Connect-v1.0.6-win-x64-portable.zip** 和 SHA-256 清单。校验后完整解压，双击目录根部的 **CMCC Connect.exe**。GitHub 自动生成的 Source code ZIP 面向开发者。使用细节、兼容性、升级与兼容性诊断见 [便携版使用说明](Docs/Portable.md)。
+从 [GitHub Releases](https://github.com/beforecell/CMCC-Connect/releases/latest) 下载 **CMCC-Connect-v1.0.7-win-x64-portable.zip** 和 SHA-256 清单。校验后完整解压，双击目录根部的 **CMCC Connect.exe**。GitHub 自动生成的 Source code ZIP 面向开发者。使用细节、兼容性、升级与兼容性诊断见 [便携版使用说明](Docs/Portable.md)。
 
 要求 Windows 11 x64、系统 .NET Framework 4.8（或更新版本）、Windows PowerShell 5.1 和系统 curl。便携模式以普通用户启动，首次运行默认只监测，把数据写入解压目录的 `Data`。管理员部署、旧安装和回滚脚本仍留在源码中。
 

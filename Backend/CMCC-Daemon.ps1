@@ -159,7 +159,7 @@ try {
     $heartbeat = @{
         Pid = $PID; StartUtcTicks = $process.StartTime.ToUniversalTime().Ticks
         Session = $process.SessionId; State = 'Starting'; Enabled = $false; ObserveOnly = [bool]$ObserveOnly
-        Version = '1.0.6'; ConfigRevision=''; Mode='Pending'; Monitoring=$false; PowerRequest='Off'
+        Version = '1.0.7'; ConfigRevision=''; Mode='Pending'; Monitoring=$false; PowerRequest='Off'
     }
     $heartbeat.AtUtc = [datetime]::UtcNow.ToString('o')
     Write-CmccRuntime $heartbeatPath $heartbeat

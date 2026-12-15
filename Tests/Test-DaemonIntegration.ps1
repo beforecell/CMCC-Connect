@@ -59,7 +59,8 @@ function Get-CmccWindowsInterface {}
 function Open-CmccBrowser {
     param([switch]$Simulation)
     if (-not $Simulation -or $script:testMode -notin @('Browser','BrowserFirst')) { throw 'Unexpected browser handoff' }
-    [IO.File]::WriteAllText($script:recoveredFlag, 'simulated browser completed')
+    # The browser can open while the network is still captive.
+    if ($script:testMode -eq 'Browser') { [IO.File]::WriteAllText($script:recoveredFlag, 'simulated browser completed') }
 }
 function Read-CmccProxyState { 'Unknown' }
 function Get-CmccRayState { [pscustomobject]@{ State='Unknown'; StartMode='Unknown'; ServicePid=$null; Watch=$null; Client=$null } }
@@ -84,7 +85,7 @@ try {
         $processes += [pscustomobject]@{ Scenario = $mode; Dir = $dir; Process = (Start-Process -FilePath $legacy -ArgumentList $argsLine -WindowStyle Hidden -PassThru) }
     }
 
-    $deadline = [datetime]::UtcNow.AddSeconds(40)
+    $deadline = [datetime]::UtcNow.AddSeconds(55)
     do {
         $results = foreach ($run in $processes) {
             $log = Join-Path $run.Dir ('runtime\monitor-{0:yyyyMMdd}.jsonl' -f (Get-Date))
@@ -99,13 +100,29 @@ try {
             if ($run.Scenario -eq 'BrowserFirst' -and -not $attempt) {
                 $attempt = $handoffs | Select-Object -First 1
                 $expected = 'PortalBrowser'
+                $flag = Join-Path $run.Dir 'recovered.test'
+                if ($attempt -and -not (Test-Path -LiteralPath $flag)) {
+                    $pending = $records | Where-Object {
+                        $_.Event -eq 'Probe' -and $_.Data.Internet -eq 'Portal' -and
+                        [datetimeoffset]$_.Time -gt [datetimeoffset]$attempt.Time
+                    } | Select-Object -First 1
+                    if ($verified -or $handoffs.Count -gt 1) { throw 'Premature recovery or duplicate browser request' }
+                    if ($pending) {
+                        $snapshot = Get-Content -LiteralPath (Join-Path $run.Dir 'runtime\current.json') -Raw | ConvertFrom-Json
+                        if ($snapshot.Sample.State -ne 'Portal') { throw 'Captive state missing from snapshot' }
+                        [IO.File]::WriteAllText($flag, 'simulated provider completed')
+                        $request = @{Id=[guid]::NewGuid().ToString('N');AtUtc=[datetime]::UtcNow.ToString('o')}
+                        [IO.File]::WriteAllText((Join-Path $run.Dir 'runtime\check-request.json'), ($request | ConvertTo-Json))
+                    }
+                }
             }
             $properHandoff = if ($run.Scenario -in @('Browser','BrowserFirst')) {
                 $handoffs.Count -eq 1 -and $handoffs[0].Data.Result -eq 'BrowserDispatched' -and
                     $verified -and ([datetimeoffset]$verified.Time -gt [datetimeoffset]$handoffs[0].Time) -and
                     -not (Test-Path -LiteralPath (Join-Path $run.Dir 'runtime\portal-state.json'))
             } else { $handoffs.Count -eq 0 }
-            if ($first -and $attempt -and $verified -and $attempt.Data.Action -eq $expected -and $properHandoff -and -not ($records.Event -contains 'ProbeError')) {
+            $errors = $records | Where-Object Event -in @('ProbeError','SampleWriteFailed')
+            if ($first -and $attempt -and $verified -and $attempt.Data.Action -eq $expected -and $properHandoff -and -not $errors) {
                 [pscustomobject]@{
                     Scenario = $run.Scenario; Passed = $true; Initial = $first.Data.Internet
                     BrowserRequests = $handoffs.Count

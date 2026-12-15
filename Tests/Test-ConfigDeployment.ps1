@@ -54,6 +54,13 @@ $cases.BrowserFirstWithoutSilentGet = (Request-CmccBrowser $browserPath $newPort
 $restored = Get-CmccPortalLedger $browserPath
 $cases.BrowserFirstPersists = $restored.Attempts -eq 0 -and $restored.BrowserAttempts -eq 1 -and
     -not (Test-CmccBrowserDue $restored $now.AddHours(2) -BrowserOnly) -and -not (Test-CmccPortalDue $restored $now)
+$restored.BrowserResult = 'BrowserRequested'
+Write-CmccRuntime $browserPath $restored
+$interrupted = Get-CmccPortalLedger $browserPath
+$cases.InterruptedBrowserBackoff = -not (Test-CmccBrowserDue $interrupted $now.AddSeconds(59) -BrowserOnly) -and
+    (Test-CmccBrowserDue $interrupted $now.AddSeconds(60) -BrowserOnly)
+$cases.InterruptedBrowserRetry = (Request-CmccBrowser $browserPath $interrupted $now.AddSeconds(61) -BrowserOnly -Simulation) -eq 'BrowserDispatched'
+$cases.InterruptedBrowserBound = $interrupted.BrowserAttempts -eq 2 -and -not (Test-CmccBrowserDue $interrupted $now.AddDays(1) -BrowserOnly)
 $cases.InteractiveCanOpenOnce = (Request-CmccBrowser $policyPath $portal $now -Simulation) -eq 'BrowserDispatched'
 $portal = Get-CmccPortalLedger $policyPath
 $cases.InteractiveNeverReopens = -not (Test-CmccBrowserDue $portal $now.AddHours(6))
