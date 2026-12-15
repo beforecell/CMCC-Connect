@@ -178,7 +178,7 @@ function Get-CmccSample {
     }
     $latencyTarget = if ($null -ne $latency) { ($hits | Where-Object { $_.Verified -and $_.FirstByte -eq $latency } | Select-Object -First 1).Target }
     [pscustomobject]@{
-        At=$Now.ToString('o'); Every=$Interval; Pid=$PID; Source=$Dataset; Version='1.0.5'
+        At=$Now.ToString('o'); Every=$Interval; Pid=$PID; Source=$Dataset; Version='1.0.6'
         ClockMs = [math]::Floor([Diagnostics.Stopwatch]::GetTimestamp() * 1000.0 / [Diagnostics.Stopwatch]::Frequency)
         Threads = $Process.Threads.Count
         State = $Observation.State; Link = $Link.State; Detail = $Link.Detail
@@ -211,6 +211,8 @@ function Get-CmccLinkDetail {
 function Get-CmccPortalLedger {
     param([string]$Path)
     $saved = Read-CmccRuntime $Path
+    if ($saved -and $saved.Mode -eq 'Interactive' -and $saved.Last -eq 'BrowserRequired' -and
+        $saved.BrowserAttempts -in 1..2 -and $saved.Attempts -eq 0) { return $saved }
     if ($saved -and $saved.Mode -in @('Retry','Interactive','Exhausted') -and ($saved.Attempts -as [int]) -in 1..4) { return $saved }
     [pscustomobject]@{ Mode='Retry'; Attempts=0; NextUtc=''; Last=''; UpdatedAt='' }
 }
@@ -236,8 +238,8 @@ function Start-CmccPortalAttempt {
 }
 
 function Test-CmccBrowserDue {
-    param($Ledger, [datetime]$Now)
-    if ($Ledger.Attempts -lt 1 -or $Ledger.Last -notin @('PortalResponse','InteractiveForm')) { return $false }
+    param($Ledger, [datetime]$Now, [switch]$BrowserOnly)
+    if (-not $BrowserOnly -and ($Ledger.Attempts -lt 1 -or $Ledger.Last -notin @('PortalResponse','InteractiveForm'))) { return $false }
     $count = [int]$Ledger.BrowserAttempts
     if ($count -eq 0) { return $true }
     if ($count -ne 1) { return $false }
@@ -246,7 +248,7 @@ function Test-CmccBrowserDue {
     $age = ($Now - $previous.ToUniversalTime()).TotalSeconds
     if ($Ledger.BrowserResult -eq 'BrowserFailed') { return $age -ge 60 }
     # A visible interactive form needs the user. Never keep reopening it.
-    $Ledger.Mode -eq 'Exhausted' -and $age -ge 900
+    -not $BrowserOnly -and $Ledger.Mode -eq 'Exhausted' -and $age -ge 900
 }
 
 function Open-CmccBrowser {
@@ -257,8 +259,14 @@ function Open-CmccBrowser {
 }
 
 function Request-CmccBrowser {
-    param([string]$Path, $Ledger, [datetime]$Now, [switch]$Simulation)
-    if (-not (Test-CmccBrowserDue $Ledger $Now)) { return }
+    param([string]$Path, $Ledger, [datetime]$Now, [switch]$Simulation, [switch]$BrowserOnly)
+    if (-not (Test-CmccBrowserDue $Ledger $Now -BrowserOnly:$BrowserOnly)) { return }
+    if ($BrowserOnly) {
+        $Ledger.Mode = 'Interactive'
+        $Ledger.Last = 'BrowserRequired'
+        $Ledger.NextUtc = ''
+        $Ledger.UpdatedAt = $Now.ToString('o')
+    }
     # Limit duplicate tabs even if the worker exits during the handoff.
     $count = [int]$Ledger.BrowserAttempts + 1
     $Ledger | Add-Member -NotePropertyName BrowserAttempts -NotePropertyValue $count -Force

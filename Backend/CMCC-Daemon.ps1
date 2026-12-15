@@ -75,7 +75,7 @@ function Update-CmccProxyBypass {
         -not (Get-Process -Name Jisuwangluo -ErrorAction SilentlyContinue)) { return }
 
     $entries = @($proxy.ProxyOverride -split ';' | Where-Object { $_ })
-    $required = @('jsyd139.com', '*.jsyd139.com', 'msftconnecttest.com',
+    $required = @($script:cmccBrowserPortal, 'jsyd139.com', '*.jsyd139.com', 'msftconnecttest.com',
         '*.msftconnecttest.com', 'msftncsi.com', '*.msftncsi.com', '<local>',
         'quark.cn', '*.quark.cn', 'uc.cn', '*.uc.cn', 'ucweb.com', '*.ucweb.com',
         'alikunlun.com', '*.alikunlun.com', 'aliyuncs.com', '*.aliyuncs.com')
@@ -113,8 +113,9 @@ function Invoke-CmccRecovery {
             }
             'PortalBrowser' {
                 if ($fresh.State -ne 'Associated' -or -not $fresh.Source.Equals($Link.Source) -or
-                    $Observation.State -ne 'Portal' -or -not (Get-CmccPortalUri $Observation.Portal.AbsoluteUri -Initial)) { return }
-                $result = Request-CmccBrowser $portalPath $Portal ([datetime]::UtcNow) -Simulation:$Fixture
+                    $Observation.State -ne 'Portal' -or -not (Get-CmccPortalUri $Observation.Portal.AbsoluteUri -Initial -Source $fresh.Source)) { return }
+                $browserOnly = Test-CmccBrowserPortal $Observation.Portal $fresh.Source
+                $result = Request-CmccBrowser $portalPath $Portal ([datetime]::UtcNow) -Simulation:$Fixture -BrowserOnly:$browserOnly
                 if (-not $result) { return }
                 $data = @{ Result=$result; Attempt=$Portal.BrowserAttempts; VerifyPending=$true; Mode=$Portal.Mode }
             }
@@ -158,7 +159,7 @@ try {
     $heartbeat = @{
         Pid = $PID; StartUtcTicks = $process.StartTime.ToUniversalTime().Ticks
         Session = $process.SessionId; State = 'Starting'; Enabled = $false; ObserveOnly = [bool]$ObserveOnly
-        Version = '1.0.5'; ConfigRevision=''; Mode='Pending'; Monitoring=$false; PowerRequest='Off'
+        Version = '1.0.6'; ConfigRevision=''; Mode='Pending'; Monitoring=$false; PowerRequest='Off'
     }
     $heartbeat.AtUtc = [datetime]::UtcNow.ToString('o')
     Write-CmccRuntime $heartbeatPath $heartbeat
@@ -338,7 +339,7 @@ try {
                 try {
                     if ($script:cmccPortable) { Initialize-CmccInterface $DataRoot }
                     $link = Get-CmccLink
-                    $verifyPortal = $oldState -eq 'Portal' -or $portal.Attempts -gt 0
+                    $verifyPortal = $oldState -eq 'Portal' -or $portal.Attempts -gt 0 -or $portal.BrowserAttempts -gt 0
                     $observation = if ($link.State -eq 'Associated' -or ($script:cmccPortable -and $link.Source)) { Get-CmccInternet $link.Source $config.TimeoutSec -VerifyAll:$verifyPortal }
                         else { [pscustomobject]@{ State = $link.State; Portal = $null; Probes = @() } }
                     if ($script:cmccPortable -and $link.State -ne 'Associated' -and $observation.State -eq 'Portal') {
@@ -346,14 +347,15 @@ try {
                     }
                     $now = [datetime]::UtcNow
                     $heartbeat.State = $observation.State
-                    if ($observation.State -eq 'Online' -and $portal.Attempts -gt 0) {
+                    if ($observation.State -eq 'Online' -and ($portal.Attempts -gt 0 -or $portal.BrowserAttempts -gt 0)) {
                         Write-CmccLog $runtime 'monitor' 'PortalVerified' @{ Attempts=$portal.Attempts; Last=$portal.Last; BrowserAttempts=[int]$portal.BrowserAttempts }
                         [IO.File]::Delete($portalPath)
                         $portal = Get-CmccPortalLedger $portalPath
                     }
-                    $portalDeferred = $observation.State -eq 'Portal' -and -not (Test-CmccPortalDue $portal $now)
+                    $browserOnly = $observation.State -eq 'Portal' -and (Test-CmccBrowserPortal $observation.Portal $link.Source)
+                    $portalDeferred = $browserOnly -or ($observation.State -eq 'Portal' -and -not (Test-CmccPortalDue $portal $now))
                     $defer = $link.Alternate -or $now -lt $manualUntil -or -not $enabled
-                    $browserDue = $observation.State -eq 'Portal' -and (Test-CmccBrowserDue $portal $now)
+                    $browserDue = $observation.State -eq 'Portal' -and (Test-CmccBrowserDue $portal $now -BrowserOnly:$browserOnly)
                     $action = Get-CmccRecoveryAction $policy $observation.State $now $link.Dhcp ($defer -or $portalDeferred -or $browserDue) $config.ConfirmCount
                     if ($browserDue -and -not $defer -and $policy.Count -ge $config.ConfirmCount -and
                         ($now - $policy.Since).TotalSeconds -ge 4) {

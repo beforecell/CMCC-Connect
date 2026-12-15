@@ -4,6 +4,7 @@ $script:cmccAdapterGuid = [guid]::Empty
 $script:cmccAdapterPinned = $false
 $script:cmccPortable = $false
 $script:cmccPortalHost = 'wlan.jsyd139.com'
+$script:cmccBrowserPortal = '36.212.17.85:10551'
 $script:cmccMicrosoftProbe = 'http://www.msftconnecttest.com/connecttest.txt'
 $script:cmccEncoding = [Text.UTF8Encoding]::new($false)
 $script:cmccJsonDateStrings = (Get-Command ConvertFrom-Json).Parameters.ContainsKey('DateKind')
@@ -64,14 +65,34 @@ function Invoke-CmccNative {
     }
 }
 
+function Test-CmccBrowserPortal {
+    param([uri]$Uri, [ipaddress]$Source)
+    if (-not $Uri -or $Uri.Authority -ne $script:cmccBrowserPortal -or
+        $Uri.Scheme -notin @('http','https') -or $Uri.UserInfo -or $Uri.AbsolutePath -ne '/' -or
+        $Uri.Fragment -notin @('', '#/', '#/login')) { return $false }
+    # Only the initial login route. Success and device-management views share this origin.
+    $fields = @{}
+    foreach ($pair in $Uri.Query.TrimStart('?').Split('&')) {
+        $parts = $pair -split '=', 2
+        if ($parts.Count -ne 2 -or $parts[0] -notin @('userip','wlanacname','nasip','ssid','usermac') -or
+            $fields.ContainsKey($parts[0])) { return $false }
+        $fields[$parts[0]] = [Net.WebUtility]::UrlDecode($parts[1])
+    }
+    $address = $fields.userip -as [ipaddress]
+    return $null -ne $address -and $address.AddressFamily -eq 'InterNetwork' -and
+        $fields.userip -eq $address.ToString() -and (-not $Source -or $Source.Equals($address)) -and
+        $fields.wlanacname -match '^[A-Za-z0-9_.-]{1,128}$' -and $fields.ssid -ceq $script:cmccSsid
+}
+
 function Get-CmccPortalUri {
-    param([string]$Candidate, [uri]$Base, [switch]$Initial)
+    param([string]$Candidate, [uri]$Base, [switch]$Initial, [ipaddress]$Source)
     if (-not $Candidate -or $Candidate.Length -gt 4096) { return }
     $candidateText = [Net.WebUtility]::HtmlDecode($Candidate).Trim()
     if ($candidateText -match '[\x00-\x20\x7f"\\]') { return }
     $uri = $null
     if ($Base) { $parsed = [uri]::TryCreate($Base, $candidateText, [ref]$uri) }
     else { $parsed = [uri]::TryCreate($candidateText, [UriKind]::Absolute, [ref]$uri) }
+    if ($parsed -and $Initial -and -not $Base -and (Test-CmccBrowserPortal $uri $Source)) { return $uri }
     if ($parsed -and $uri.Scheme -in @('http', 'https') -and $uri.Host -eq $script:cmccPortalHost -and
         $uri.IsDefaultPort -and -not $uri.UserInfo -and
         (-not $Base -or $Base.Scheme -ne 'https' -or $uri.Scheme -eq 'https') -and
@@ -115,15 +136,18 @@ function Invoke-CmccHttp {
 }
 
 function Find-CmccPortal {
-    param($Response)
+    param($Response, [ipaddress]$Source)
     if ($Response.Status -ge 300 -and $Response.Status -lt 400 -and $Response.Location) {
-        $uri = Get-CmccPortalUri $Response.Location -Initial
+        $uri = Get-CmccPortalUri $Response.Location -Initial -Source $Source
         if ($uri) { return $uri }
     }
     if ($Response.ExitCode -in @(0, 63) -and $Response.Status -ge 200 -and $Response.Status -lt 400) {
         $body = [Net.WebUtility]::HtmlDecode($Response.Body)
-        $link = [regex]::Match($body, '(?i)https?://wlan\.jsyd139\.com(?=[:/?])[^\s"''<>\\]+')
-        if ($link.Success) { Get-CmccPortalUri $link.Value -Initial }
+        $pattern = '(?i)https?://(?:wlan\.jsyd139\.com|' + [regex]::Escape($script:cmccBrowserPortal) + ')(?=[:/?])[^\s"''<>\\]+'
+        foreach ($link in [regex]::Matches($body, $pattern)) {
+            $uri = Get-CmccPortalUri $link.Value -Initial -Source $Source
+            if ($uri) { return $uri }
+        }
     }
 }
 
@@ -155,8 +179,8 @@ function Get-CmccInternet {
         if ($verified) { $confirmed++ }
         if ($response.ExitCode -eq 6) { $dnsFailures++ }
         $results += Get-CmccProbeSample $probe.Label $response $verified
-        $portal = Find-CmccPortal $response
-        if ($script:cmccPortable -and -not $verified -and
+        $portal = Find-CmccPortal $response $Source
+        if (-not $verified -and
             (($response.Status -in @(301,302,303,307,308) -and $response.Location) -or $response.Body -match '(?i)<input\b[^>]*type\s*=\s*["'']?password\b')) {
             $otherPortal = $true
         }
@@ -165,17 +189,18 @@ function Get-CmccInternet {
     if (-not $portal -and $confirmed -eq 0) {
         # A name-independent HTTP request can expose the provider portal when DNS is broken.
         $fallback = Invoke-CmccHttp 'http://1.1.1.1/' $Source ([math]::Min(3,$TimeoutSec))
-        $portal = Find-CmccPortal $fallback
+        $portal = Find-CmccPortal $fallback $Source
         $results += Get-CmccProbeSample 'PortalFallback' $fallback $false
     }
-    $status = if ($portal) { 'Portal' } elseif ($confirmed -ge 2) { 'Online' } elseif ($script:cmccPortable -and $otherPortal) { 'UnsupportedPortal' } elseif ($confirmed -eq 1) { 'Partial' }
+    $status = if ($portal) { 'Portal' } elseif ($confirmed -ge 2) { 'Online' } elseif ($otherPortal) { 'UnsupportedPortal' } elseif ($confirmed -eq 1) { 'Partial' }
         elseif ($dnsFailures -eq $probes.Count) { 'DnsFailure' } else { 'InternetUnavailable' }
     [pscustomobject]@{ State = $status; Portal = $portal; Probes = $results }
 }
 
 function Invoke-CmccPortal {
     param([uri]$Uri, [ipaddress]$Source)
-    $next = Get-CmccPortalUri $Uri.AbsoluteUri -Initial
+    if ($Uri.Authority -eq $script:cmccBrowserPortal) { return 'BrowserRequired' }
+    $next = Get-CmccPortalUri $Uri.AbsoluteUri -Initial -Source $Source
     for ($hop = 0; $next -and $hop -lt 3; $hop++) {
         $reply = Invoke-CmccHttp $next $Source 4
         if ($reply.ExitCode -ne 0 -and $reply.ExitCode -ne 63) { return 'TransportFailure' }

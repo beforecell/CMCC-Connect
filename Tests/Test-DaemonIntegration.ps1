@@ -32,11 +32,15 @@ function Invoke-CmccWifiConnect {
 function Invoke-CmccHttp {
     param([uri]$Uri, [ipaddress]$Source, [int]$TimeoutSec)
     if (-not $Source.Equals([ipaddress]'192.0.2.11')) { throw 'Unexpected fixture source' }
-    $portalPending = $script:testMode -in @('Portal','Browser') -and -not (Test-Path -LiteralPath $script:recoveredFlag)
+    $portalPending = $script:testMode -in @('Portal','Browser','BrowserFirst') -and -not (Test-Path -LiteralPath $script:recoveredFlag)
     $reply = @{ ExitCode = 0; Status = 204; Location = ''; Body = ''; Ms = 1 }
     switch ($Uri.Host) {
         'www.msftconnecttest.com' {
-            if ($portalPending) { $reply.Status = 302; $reply.Location = 'http://wlan.jsyd139.com/?wlanuserip=192.0.2.11&fixture=synthetic' }
+            if ($portalPending -and $script:testMode -eq 'BrowserFirst') {
+                $reply.Status = 302
+                $reply.Location = 'http://36.212.17.85:10551/?userip=192.0.2.11&wlanacname=fixture&ssid=CMCC-EDU'
+            }
+            elseif ($portalPending) { $reply.Status = 302; $reply.Location = 'http://wlan.jsyd139.com/?wlanuserip=192.0.2.11&fixture=synthetic' }
             else { $reply.Status = 200; $reply.Body = 'Microsoft Connect Test' }
         }
         'wlan.jsyd139.com' {
@@ -54,7 +58,7 @@ $telemetry = @'
 function Get-CmccWindowsInterface {}
 function Open-CmccBrowser {
     param([switch]$Simulation)
-    if (-not $Simulation -or $script:testMode -ne 'Browser') { throw 'Unexpected browser handoff' }
+    if (-not $Simulation -or $script:testMode -notin @('Browser','BrowserFirst')) { throw 'Unexpected browser handoff' }
     [IO.File]::WriteAllText($script:recoveredFlag, 'simulated browser completed')
 }
 function Read-CmccProxyState { 'Unknown' }
@@ -62,7 +66,7 @@ function Get-CmccRayState { [pscustomobject]@{ State='Unknown'; StartMode='Unkno
 '@
 $processes = @()
 try {
-    foreach ($mode in @('Wifi','Dhcp','Portal','Browser')) {
+    foreach ($mode in @('Wifi','Dhcp','Portal','Browser','BrowserFirst')) {
         $dir = Join-Path $fixtureRoot $mode
         if (Test-Path -LiteralPath $dir) { throw 'Use a fresh fixture directory' }
         $null = [IO.Directory]::CreateDirectory($dir)
@@ -92,9 +96,14 @@ try {
             $verified = $records | Where-Object Event -eq 'InternetRecovered' | Select-Object -First 1
             $expected = if ($run.Scenario -eq 'Browser') { 'Portal' } else { $run.Scenario }
             $handoffs = @($records | Where-Object { $_.Event -eq 'ReconnectResult' -and $_.Data.Action -eq 'PortalBrowser' })
-            $properHandoff = if ($run.Scenario -eq 'Browser') {
+            if ($run.Scenario -eq 'BrowserFirst' -and -not $attempt) {
+                $attempt = $handoffs | Select-Object -First 1
+                $expected = 'PortalBrowser'
+            }
+            $properHandoff = if ($run.Scenario -in @('Browser','BrowserFirst')) {
                 $handoffs.Count -eq 1 -and $handoffs[0].Data.Result -eq 'BrowserDispatched' -and
-                    $verified -and ([datetimeoffset]$verified.Time -gt [datetimeoffset]$handoffs[0].Time)
+                    $verified -and ([datetimeoffset]$verified.Time -gt [datetimeoffset]$handoffs[0].Time) -and
+                    -not (Test-Path -LiteralPath (Join-Path $run.Dir 'runtime\portal-state.json'))
             } else { $handoffs.Count -eq 0 }
             if ($first -and $attempt -and $verified -and $attempt.Data.Action -eq $expected -and $properHandoff -and -not ($records.Event -contains 'ProbeError')) {
                 [pscustomobject]@{

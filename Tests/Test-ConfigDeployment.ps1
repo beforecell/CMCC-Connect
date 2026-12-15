@@ -48,6 +48,12 @@ $cases.InteractiveSurvivesReload=-not (Test-CmccPortalDue (Get-CmccPortalLedger 
 $cases.NoBrowserBeforePortalResponse = -not (Test-CmccBrowserDue $portal $now)
 $portal.Last='InteractiveForm'
 function Open-CmccBrowser { param([switch]$Simulation) if (-not $Simulation) { throw 'Expected isolated handoff' } }
+$browserPath = Join-Path $root 'browser-only.json'
+$newPortal = Get-CmccPortalLedger $browserPath
+$cases.BrowserFirstWithoutSilentGet = (Request-CmccBrowser $browserPath $newPortal $now -Simulation -BrowserOnly) -eq 'BrowserDispatched'
+$restored = Get-CmccPortalLedger $browserPath
+$cases.BrowserFirstPersists = $restored.Attempts -eq 0 -and $restored.BrowserAttempts -eq 1 -and
+    -not (Test-CmccBrowserDue $restored $now.AddHours(2) -BrowserOnly) -and -not (Test-CmccPortalDue $restored $now)
 $cases.InteractiveCanOpenOnce = (Request-CmccBrowser $policyPath $portal $now -Simulation) -eq 'BrowserDispatched'
 $portal = Get-CmccPortalLedger $policyPath
 $cases.InteractiveNeverReopens = -not (Test-CmccBrowserDue $portal $now.AddHours(6))

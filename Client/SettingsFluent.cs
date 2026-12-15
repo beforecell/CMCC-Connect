@@ -30,7 +30,7 @@ namespace CmccConnect
                 "Monitoring","NormalSec","FaultSec","TimeoutSec","ConfirmCount","Adaptive","EventTrigger",PortableSettings());
             AddSettingsGroup("自动恢复","认证、暂停和重试边界",false,"AutoRecover","PauseMinutes","MaintainBypass",
                 Box(FieldList("recoveryMode","当前自动恢复状态"),8),
-                Label("江苏移动门户静默访问后仍未联网时，将通过默认浏览器打开认证入口。每次故障最多请求打开两次，验证码等需手动完成。",12,Muted));
+                Label("确认新版江苏移动门户后，默认浏览器将打开认证入口。旧门户先静默访问。请在浏览器中完成需要本人确认的步骤。",12,Muted));
             AddSettingsGroup("后台守护","计划任务、心跳和登录启动",false,"BackgroundAtLogon","WatchdogSec","HeartbeatSec",
                 FieldList("task","Watchdog","heartbeat","后台最后心跳"));
             AddSettingsGroup("远程控制","RayLink 服务和无人值守电源请求",false,"RayRecover","Unattended",

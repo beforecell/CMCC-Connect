@@ -2,6 +2,7 @@
 
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'Cmcc-Network.ps1')
+. (Join-Path $PSScriptRoot 'Cmcc-DesktopBackend.ps1')
 Initialize-CmccInterface $DataRoot
 $runtime = Join-Path $DataRoot 'runtime'
 $recoveryLock = $null
@@ -44,6 +45,11 @@ try {
 
     $check = Get-CmccInternet $link.Source
     Write-CmccLog $runtime 'manual' 'Probe' @{ State = $check.State; Probes = $check.Probes }
+    if ($check.State -eq 'UnsupportedPortal' -or (Test-CmccBrowserPortal $check.Portal $link.Source)) {
+        Open-CmccBrowser
+        Write-CmccLog $runtime 'manual' 'PortalOpened' @{}
+        return
+    }
     if ($check.State -eq 'Portal') {
         $uri = $check.Portal
         $result = Invoke-CmccPortal $uri $link.Source
@@ -52,9 +58,8 @@ try {
         $check = Get-CmccInternet $link.Source
         Write-CmccLog $runtime 'manual' 'Verification' @{ State = $check.State; Probes = $check.Probes }
         if ($check.State -ne 'Online') {
-            if ($check.Portal) { $uri = $check.Portal }
             Write-Host '准备打开校园网认证页面，请使用本人账号完成运营商要求的验证。' -ForegroundColor Yellow
-            Start-Process -FilePath $uri.AbsoluteUri
+            Open-CmccBrowser
             Write-CmccLog $runtime 'manual' 'PortalOpened' @{}
             return
         }

@@ -117,6 +117,26 @@ Test-CmccCase 'Captive portal, legitimate silent attempt and fresh connectivity 
     Assert-Cmcc ((Get-CmccInternet $script:testSource).State -eq 'Online') 'Fresh probes did not verify recovery'
     'Attempt at +6 s, verified at the next sample, simulated'
 }
+Test-CmccCase 'IP portal, source binding, HTML link and browser-only policy' {
+    $uri = 'http://36.212.17.85:10551/?userip=192.0.2.11&wlanacname=fixture&nasip=192.0.2.9&ssid=CMCC-EDU&usermac=fixture'
+    $script:replies = @{ $msKey = (New-Reply 0 -Curl 28); $hwKey = (New-Reply 302 -Location $uri) }
+    $script:calls.Clear()
+    $check = Get-CmccInternet $script:testSource
+    Assert-Cmcc ($check.State -eq 'Portal' -and (Test-CmccBrowserPortal $check.Portal $script:testSource)) 'IP login redirect missed'
+    Assert-Cmcc ((Invoke-CmccPortal $check.Portal $script:testSource) -eq 'BrowserRequired' -and $script:calls.Count -eq 2) 'New portal received a silent request'
+    $html = '<a href="' + $uri.Replace('&','&amp;') + '#/">login</a>'
+    Assert-Cmcc ([bool](Find-CmccPortal (New-Reply 200 $html) $script:testSource)) 'IP portal HTML link missed'
+    foreach ($bad in @($uri.Replace(':10551',':10552'), $uri.Replace('36.212.17.85','192.0.2.2'),
+        $uri.Replace('192.0.2.11','192.0.2.12'), $uri.Replace('CMCC-EDU','OtherWiFi'),
+        $uri.Replace('/?','/logout?'), ($uri+'#/success'), ($uri+'#/devices'), ($uri+'&action=logout'),
+        ($uri+'&userip=192.0.2.11'), $uri.Replace('http://','http://user@'))) {
+        Assert-Cmcc (-not (Find-CmccPortal (New-Reply 302 -Location $bad) $script:testSource)) 'Non-login redirect accepted'
+    }
+    $script:replies = @{ $msKey = (New-Reply 302 -Location 'https://example.invalid/login') }
+    $unknown = Get-CmccInternet $script:testSource
+    Assert-Cmcc ($unknown.State -eq 'UnsupportedPortal' -and -not $unknown.Portal) 'Unknown portal should be manual only'
+    'Recognized login only, rejected mismatched and management routes'
+}
 Test-CmccCase 'Interactive authentication and redirect restrictions' {
     foreach ($bad in @('http://wlan.jsyd139.com.evil.invalid/?wlanuserip=x','http://wlan.jsyd139.com@bad.invalid/?wlanuserip=x',
                        'ftp://wlan.jsyd139.com/?wlanuserip=x','http://wlan.jsyd139.com:1234/?wlanuserip=x',
